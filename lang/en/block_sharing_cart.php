@@ -125,6 +125,8 @@ $string['privacy:metadata:sharing_cart_items:timecreated'] = 'The time this item
 $string['privacy:metadata:sharing_cart_items:timemodified'] = 'The time this item was modified';
 $string['privacy:metadata:sharing_cart_items:type'] = 'The type of the item';
 $string['privacy:metadata:sharing_cart_items:user_id'] = 'The user ID which the item belongs to';
+$string['privacy:metadata:preference:block_sharing_cart_basket_notice_dismissed'] =
+    'Whether the user dismissed the notice about hidden Sharing Cart basket icons.';
 $string['rename_item'] = 'Rename item';
 $string['replace_section_details'] = 'Also replace the title and description of "{$a}" with those of the copied section';
 $string['replace_section_details_help_text'] = 'If left unticked, the existing title and description are kept.' .
