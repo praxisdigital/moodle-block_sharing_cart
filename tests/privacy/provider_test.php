@@ -1279,7 +1279,7 @@ final class provider_test extends provider_testcase {
         self::assertSame('1', $preferences->block_sharing_cart_basket_notice_dismissed->value);
         $description = $preferences->block_sharing_cart_basket_notice_dismissed->description;
         self::assertSame(
-            get_string('privacy:metadata:preference:block_sharing_cart_basket_notice_dismissed', 'block_sharing_cart'),
+            get_string('privacy:preference:block_sharing_cart_basket_notice_dismissed', 'block_sharing_cart'),
             $description
         );
         self::assertStringNotContainsString('[[', $description);
