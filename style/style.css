@@ -195,7 +195,13 @@ body:has(.block.block_sharing_cart) .course-content .clipboard_target {
 body:has(.block.block_sharing_cart) .course-content .add_to_sharing_cart {
   display: flex;
   align-self: center;
+  vertical-align: middle;
+  cursor: pointer;
   margin-left: 0.5rem;
+}
+body:has(.block.block_sharing_cart) .course-content .add_to_sharing_cart.disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 
 /*# sourceMappingURL=style.css.map */
