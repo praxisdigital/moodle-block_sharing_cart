@@ -659,7 +659,8 @@ class behat_block_sharing_cart extends behat_base
                     && Math.abs(before.height - afterQueueRefresh.height) < 1,
                 queueContentExpanded: contentAfterRefresh.width > contentBeforeRefresh.width + 199
                     && contentAfterRefresh.height > contentBeforeRefresh.height + 199,
-                promptFillsBlock: Math.abs(active.width - prompt.width) <= 4 && Math.abs(active.height - prompt.height) <= 4,
+                promptFillsBlock: Math.abs(active.width - prompt.width)
+                    <= 4 && Math.abs(active.height - prompt.height) <= 4,
             };
 
             target.dispatchEvent(makeDragEvent('dragenter'));
