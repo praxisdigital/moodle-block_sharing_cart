@@ -52,13 +52,6 @@
 .block.block_sharing_cart .sharing_cart_items .sharing_cart_item[data-status="2"], .block.block_sharing_cart .sharing_cart_items .sharing_cart_item[data-status="0"] {
   cursor: auto;
 }
-.block.block_sharing_cart .sharing_cart_items .sharing_cart_item[data-can-copy-to-course="1"] > .item-body {
-  cursor: move;
-}
-.block.block_sharing_cart .sharing_cart_items .sharing_cart_item[data-can-copy-to-course="1"] > .item-body .sharing_cart_item_actions,
-.block.block_sharing_cart .sharing_cart_items .sharing_cart_item[data-can-copy-to-course="1"] > .item-body input[type=checkbox] {
-  cursor: auto;
-}
 .block.block_sharing_cart .sharing_cart_items .sharing_cart_item[data-status="0"]:not(.alert.alert-info) .item-body .info, .block.block_sharing_cart .sharing_cart_items .sharing_cart_item[data-module_is_disabled_on_site="1"]:not(.alert.alert-info) .item-body .info {
   color: rgba(0, 0, 0, 0.5);
 }
@@ -117,16 +110,6 @@
 .block.block_sharing_cart .sharing_cart_items .sharing_cart_item .item-body .item-inner-body .sharing_cart_item_actions i {
   cursor: pointer;
 }
-@media (hover: hover) and (pointer: fine) {
-  .block.block_sharing_cart .sharing_cart_items .sharing_cart_item .item-body .item-inner-body .sharing_cart_item_actions .copy-to-course-touch-only {
-    display: none;
-  }
-}
-@media (any-pointer: coarse) {
-  .block.block_sharing_cart .sharing_cart_items .sharing_cart_item .item-body .item-inner-body .sharing_cart_item_actions .copy-to-course-touch-only {
-    display: inline-block;
-  }
-}
 .block.block_sharing_cart .sharing_cart_items .sharing_cart_item .item-body .sharing_cart_item_children {
   display: flex;
   flex-direction: column;
@@ -182,7 +165,6 @@ body:has(.block.block_sharing_cart) .course-content .clipboard [data-action=clea
 }
 body:has(.block.block_sharing_cart) .course-content .clipboard_target {
   display: flex;
-  width: 100%;
   border: 2px dashed #999;
   border-radius: 0.5rem;
   margin-top: 1rem;
@@ -193,8 +175,8 @@ body:has(.block.block_sharing_cart) .course-content .clipboard_target {
   cursor: pointer;
 }
 body:has(.block.block_sharing_cart) .course-content .add_to_sharing_cart {
-  display: flex;
-  align-self: center;
+  position: relative;
+  z-index: 2;
   vertical-align: middle;
   cursor: pointer;
   margin-left: 0.5rem;
