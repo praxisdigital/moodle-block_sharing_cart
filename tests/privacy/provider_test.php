@@ -202,12 +202,39 @@ final class provider_test extends provider_testcase {
         $itemid = $this->create_item((int)$owner->id, 'Deleted cart item');
         $outcomes = factory::make()->restore()->outcomes();
         $destination = ['to_section_id' => 0, 'refresh_course' => true];
-        self::assertTrue($outcomes->save((int)$owner->id, $courseid, 12341, false, 'Owned recent outcome',
-            $destination, outcome_repository::COPY_NOT_STARTED));
-        self::assertTrue($outcomes->save((int)$owner->id, $courseid, 12342, false, 'Expired outcome',
-            $destination, outcome_repository::COPY_NOT_STARTED));
-        self::assertTrue($outcomes->save((int)$other->id, $courseid, 12343, false, 'Other user outcome',
-            $destination, outcome_repository::COPY_NOT_STARTED));
+        self::assertTrue(
+            $outcomes->save(
+                (int)$owner->id,
+                $courseid,
+                12341,
+                false,
+                'Owned recent outcome',
+                $destination,
+                outcome_repository::COPY_NOT_STARTED
+            )
+        );
+        self::assertTrue(
+            $outcomes->save(
+                (int)$owner->id,
+                $courseid,
+                12342,
+                false,
+                'Expired outcome',
+                $destination,
+                outcome_repository::COPY_NOT_STARTED
+            )
+        );
+        self::assertTrue(
+            $outcomes->save(
+                (int)$other->id,
+                $courseid,
+                12343,
+                false,
+                'Other user outcome',
+                $destination,
+                outcome_repository::COPY_NOT_STARTED
+            )
+        );
 
         $cache = \cache::make(self::COMPONENT, 'restore_outcomes');
         $key = 'user_' . $owner->id;

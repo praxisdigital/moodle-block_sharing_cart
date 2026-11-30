@@ -296,7 +296,9 @@ final class restore_item_scope_test extends \advanced_testcase {
 
         // Verify the real security check locked the sibling's included setting, rather than simulating a lock.
         $controller = factory::make()->restore()->restore_controller(
-            $repository->get_stored_file_by_item($root), (int)$target->id, (int)$teacher->id
+            $repository->get_stored_file_by_item($root),
+            (int)$target->id,
+            (int)$teacher->id
         );
         try {
             $siblingtask = null;

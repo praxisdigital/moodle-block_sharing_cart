@@ -194,9 +194,23 @@ final class asynchronous_restore_task_test extends \advanced_testcase
         $factory = $this->getMockBuilder(factory::class)->onlyMethods(['restore'])->getMock();
         $factory->method('restore')->willReturn($restorefactory);
         $task = new class ($factory) extends asynchronous_restore_task {
-            public function __construct(private factory $testfactory) {
+            /** @var factory Factory used to create the test controller. */
+            private factory $testfactory;
+
+            /**
+             * Constructor.
+             *
+             * @param factory $testfactory
+             */
+            public function __construct(factory $testfactory) {
+                $this->testfactory = $testfactory;
             }
 
+            /**
+             * Return the test factory.
+             *
+             * @return factory
+             */
             protected function factory(): factory {
                 return $this->testfactory;
             }
@@ -225,9 +239,15 @@ final class asynchronous_restore_task_test extends \advanced_testcase
         self::assertNotNull($restoreid);
         self::assertSame($beforecount, $DB->count_records('course_sections', ['course' => $target->id]));
         self::assertFalse($DB->record_exists('page', ['course' => $target->id, 'name' => 'Never copied']));
-        self::assertSame((int)\backup::STATUS_FINISHED_ERR, (int)$DB->get_field(
-            'backup_controllers', 'status', ['backupid' => $restoreid], MUST_EXIST
-        ));
+        self::assertSame(
+            (int)\backup::STATUS_FINISHED_ERR,
+            (int)$DB->get_field(
+                'backup_controllers',
+                'status',
+                ['backupid' => $restoreid],
+                MUST_EXIST
+            )
+        );
         $outcome = $this->factory->restore()->outcomes()->get_recent((int)$USER->id, (int)$target->id)[$queued->get_id()];
         self::assertFalse($outcome['succeeded']);
         self::assertSame('not_started', $outcome['copy_state']);

@@ -89,9 +89,9 @@ $string['privacy:metadata:restore_outcomes:copy_state'] = 'How far Moodle progre
 $string['privacy:metadata:restore_outcomes:course_id'] = 'The destination course ID.';
 $string['privacy:metadata:restore_outcomes:name'] = 'The item name shown for a failed copy.';
 $string['privacy:metadata:restore_outcomes:refresh_course'] = 'Whether the destination course should be refreshed.';
+$string['privacy:metadata:restore_outcomes:succeeded'] = 'Whether the copy completed successfully.';
 $string['privacy:metadata:restore_outcomes:summary'] = 'Recent copy outcomes are kept in a user-scoped cache for up to 24 hours,' .
     ' with at most 50 outcomes per destination course.';
-$string['privacy:metadata:restore_outcomes:succeeded'] = 'Whether the copy completed successfully.';
 $string['privacy:metadata:restore_outcomes:task_id'] = 'The Moodle asynchronous task ID.';
 $string['privacy:metadata:restore_outcomes:time'] = 'When the copy outcome was recorded.';
 $string['privacy:metadata:restore_outcomes:to_section_id'] = 'The destination section ID.';

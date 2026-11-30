@@ -88,9 +88,9 @@ $string['privacy:metadata:restore_outcomes:copy_state'] = 'Hvor langt Moodle nå
 $string['privacy:metadata:restore_outcomes:course_id'] = 'ID for destinationskurset.';
 $string['privacy:metadata:restore_outcomes:name'] = 'Elementets navn, som vises ved en mislykket kopiering.';
 $string['privacy:metadata:restore_outcomes:refresh_course'] = 'Om destinationskurset skal opdateres.';
+$string['privacy:metadata:restore_outcomes:succeeded'] = 'Om kopieringen blev gennemført.';
 $string['privacy:metadata:restore_outcomes:summary'] = 'Seneste kopieringsresultater gemmes i en brugerspecifik cache i op til' .
     ' 24 timer, højst 50 resultater pr. destinationskursus.';
-$string['privacy:metadata:restore_outcomes:succeeded'] = 'Om kopieringen blev gennemført.';
 $string['privacy:metadata:restore_outcomes:task_id'] = 'ID for Moodles asynkrone opgave.';
 $string['privacy:metadata:restore_outcomes:time'] = 'Hvornår kopieringsresultatet blev registreret.';
 $string['privacy:metadata:restore_outcomes:to_section_id'] = 'ID for destinationssektionen.';
