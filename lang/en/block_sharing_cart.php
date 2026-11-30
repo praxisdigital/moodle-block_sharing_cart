@@ -83,7 +83,18 @@ $string['old_version_module_info'] = 'This item was backed up using a previous v
 $string['old_version_section_info'] = 'This section was backed up using a previous version.';
 $string['original_course'] = 'Original course:';
 $string['pluginname'] = 'Sharing Cart';
-$string['privacy:metadata:core_files'] = 'Sharing Cart stores backup files in the cart owner’s user context.';
+$string['privacy:metadata:core_files'] = 'Sharing Cart stores backup archives in the cart owner’s user context.' .
+    ' Archives are not included in privacy exports because they may contain data about other users.';
+$string['privacy:metadata:restore_outcomes:copy_state'] = 'How far Moodle progressed when copying the item.';
+$string['privacy:metadata:restore_outcomes:course_id'] = 'The destination course ID.';
+$string['privacy:metadata:restore_outcomes:name'] = 'The item name shown for a failed copy.';
+$string['privacy:metadata:restore_outcomes:refresh_course'] = 'Whether the destination course should be refreshed.';
+$string['privacy:metadata:restore_outcomes:summary'] = 'Recent copy outcomes are kept in a user-scoped cache for up to 24 hours,' .
+    ' with at most 50 outcomes per destination course.';
+$string['privacy:metadata:restore_outcomes:succeeded'] = 'Whether the copy completed successfully.';
+$string['privacy:metadata:restore_outcomes:task_id'] = 'The Moodle asynchronous task ID.';
+$string['privacy:metadata:restore_outcomes:time'] = 'When the copy outcome was recorded.';
+$string['privacy:metadata:restore_outcomes:to_section_id'] = 'The destination section ID.';
 $string['privacy:metadata:sharing_cart_items:file_id'] = 'The file ID of the backup';
 $string['privacy:metadata:sharing_cart_items:name'] = 'The name of the item';
 $string['privacy:metadata:sharing_cart_items:old_instance_id'] = 'The old instance ID of the item';

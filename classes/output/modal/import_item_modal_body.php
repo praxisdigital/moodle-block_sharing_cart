@@ -277,7 +277,7 @@ class import_item_modal_body implements \core\output\named_templatable, \rendera
     private function get_user_msgs(object $section): array {
         $usermsgs = [];
 
-        if (empty($section->course_modules)) {
+        if (empty($section->course_modules) && empty($section->is_subsection)) {
             $usermsgs[] = get_string('empty_section_restore', 'block_sharing_cart');
         }
 

@@ -27,6 +27,7 @@ use block_sharing_cart\app\restore\outcome_repository;
 use core\context\user as user_context;
 use core_privacy\local\metadata\collection;
 use core_privacy\local\metadata\types\database_table;
+use core_privacy\local\metadata\types\plugintype_link;
 use core_privacy\local\metadata\types\subsystem_link;
 use core_privacy\local\request\approved_contextlist;
 use core_privacy\local\request\approved_userlist;
@@ -80,6 +81,26 @@ final class provider_test extends provider_testcase {
             static fn($type): bool => $type instanceof subsystem_link && $type->get_name() === 'core_files',
         );
         self::assertCount(1, $filesubsystems);
+
+        $cachestorelinks = array_values(array_filter(
+            $metadata,
+            static fn($type): bool => $type instanceof plugintype_link && $type->get_name() === 'cachestore',
+        ));
+        self::assertCount(1, $cachestorelinks);
+        self::assertSame(
+            'privacy:metadata:restore_outcomes:summary',
+            $cachestorelinks[0]->get_summary()
+        );
+        self::assertSame([
+            'course_id',
+            'task_id',
+            'succeeded',
+            'copy_state',
+            'name',
+            'time',
+            'to_section_id',
+            'refresh_course',
+        ], array_keys($cachestorelinks[0]->get_privacy_fields()));
     }
 
     /**
@@ -109,27 +130,26 @@ final class provider_test extends provider_testcase {
     }
 
     /**
-     * A backup without a cart row can still be exported.
+     * An orphaned opaque backup must not be included in a privacy export.
      */
-    public function test_export_user_data_includes_file_without_cart_row(): void {
+    public function test_export_user_data_excludes_file_without_cart_row(): void {
         $owner = self::getDataGenerator()->create_user();
         $context = user_context::instance($owner->id);
-        $file = $this->create_backup($context, 0, 'unlinked.mbz');
+        $this->create_backup($context, 0, 'unlinked.mbz');
 
         provider::export_user_data(new approved_contextlist($owner, self::COMPONENT, [$context->id]));
 
         $export = writer::with_context($context);
         $path = [get_string('pluginname', self::COMPONENT), '0'];
+        self::assertFalse($export->has_any_data([$path[0]]));
         self::assertEmpty($export->get_data($path));
-        $files = $export->get_files($path);
-        self::assertSame(['unlinked.mbz'], array_keys($files));
-        self::assertSame((int)$file->get_id(), (int)$files['unlinked.mbz']->get_id());
+        self::assertEmpty($export->get_files($path));
     }
 
     /**
-     * Export puts each owned item and its file together at a separate path.
+     * Export retains each owned item's metadata without exporting its opaque archive.
      */
-    public function test_export_user_data_uses_unique_paths_for_item_metadata_and_files(): void {
+    public function test_export_user_data_uses_unique_paths_for_item_metadata_without_archives(): void {
         global $DB;
 
         $generator = self::getDataGenerator();
@@ -159,11 +179,62 @@ final class provider_test extends provider_testcase {
             self::assertSame('Cart item', $data->name);
             self::assertEquals($file->get_id(), $data->file_id);
 
-            $files = $export->get_files($path);
-            self::assertSame([$file->get_filename()], array_keys($files));
-            self::assertSame((int)$file->get_id(), (int)$files[$file->get_filename()]->get_id());
+            self::assertEmpty($export->get_files($path));
         }
         self::assertFalse($export->has_any_data([$pluginname, (string)$otheritem]));
+        self::assertFalse(writer::with_context($othercontext)->has_any_data());
+    }
+
+    /**
+     * Recent cached outcomes remain exportable after both the cart item and destination course are gone.
+     */
+    public function test_export_user_data_includes_only_approved_users_recent_outcomes_for_deleted_course(): void {
+        global $DB;
+
+        $this->setAdminUser();
+        $generator = self::getDataGenerator();
+        $owner = $generator->create_user();
+        $other = $generator->create_user();
+        $context = user_context::instance($owner->id);
+        $othercontext = user_context::instance($other->id);
+        $course = $generator->create_course();
+        $courseid = (int)$course->id;
+        $itemid = $this->create_item((int)$owner->id, 'Deleted cart item');
+        $outcomes = factory::make()->restore()->outcomes();
+        $destination = ['to_section_id' => 0, 'refresh_course' => true];
+        self::assertTrue($outcomes->save((int)$owner->id, $courseid, 12341, false, 'Owned recent outcome',
+            $destination, outcome_repository::COPY_NOT_STARTED));
+        self::assertTrue($outcomes->save((int)$owner->id, $courseid, 12342, false, 'Expired outcome',
+            $destination, outcome_repository::COPY_NOT_STARTED));
+        self::assertTrue($outcomes->save((int)$other->id, $courseid, 12343, false, 'Other user outcome',
+            $destination, outcome_repository::COPY_NOT_STARTED));
+
+        $cache = \cache::make(self::COMPONENT, 'restore_outcomes');
+        $key = 'user_' . $owner->id;
+        $cached = $cache->get($key);
+        $cached[$courseid][12342]['time'] = time() - DAYSECS - 1;
+        self::assertTrue($cache->set($key, $cached));
+        $DB->delete_records(self::TABLE, ['id' => $itemid]);
+        self::assertTrue(delete_course($course, false));
+        self::assertFalse($DB->record_exists('course', ['id' => $courseid]));
+        self::assertSame([12341], array_keys($outcomes->get_recent((int)$owner->id, $courseid)));
+
+        provider::export_user_data(new approved_contextlist($owner, self::COMPONENT, [$othercontext->id]));
+        self::assertFalse(writer::with_context($context)->has_any_data_in_any_context());
+        provider::export_user_data(new approved_contextlist($owner, self::COMPONENT, [$context->id, $othercontext->id]));
+
+        $export = writer::with_context($context);
+        $outcomepath = [get_string('pluginname', self::COMPONENT), 'restore outcomes', (string)$courseid, '12341'];
+        $outcome = $export->get_data($outcomepath);
+        self::assertInstanceOf(\stdClass::class, $outcome);
+        self::assertSame($courseid, $outcome->course_id);
+        self::assertSame(12341, $outcome->task_id);
+        self::assertSame('Owned recent outcome', $outcome->name);
+        self::assertFalse($outcome->succeeded);
+        self::assertSame(outcome_repository::COPY_NOT_STARTED, $outcome->copy_state);
+        self::assertFalse($export->has_any_data([
+            get_string('pluginname', self::COMPONENT), 'restore outcomes', (string)$courseid, '12342',
+        ]));
         self::assertFalse(writer::with_context($othercontext)->has_any_data());
     }
 
@@ -199,10 +270,17 @@ final class provider_test extends provider_testcase {
         $otheruser = $generator->create_user();
         $othercontext = user_context::instance($otheruser->id);
         $itemid = $this->create_item($owner->id, 'Owned cart item');
-        $this->create_backup($context, $itemid, 'owned.mbz');
-        $this->create_backup($context, 0, 'unlinked.mbz');
+        $ownedfile = $this->create_backup($context, $itemid, 'owned.mbz');
+        $orphanfile = $this->create_backup($context, 0, 'unlinked.mbz');
         $otheritemid = $this->create_item($otheruser->id, 'Other cart item');
         $otherfile = $this->create_backup($othercontext, $otheritemid, 'other.mbz');
+        $cache = \cache::make(self::COMPONENT, 'section_names');
+        $ownedhash = $ownedfile->get_contenthash();
+        $orphanhash = $orphanfile->get_contenthash();
+        $otherhash = $otherfile->get_contenthash();
+        self::assertTrue($cache->set($ownedhash, [1 => 'Owned section']));
+        self::assertTrue($cache->set($orphanhash, [2 => 'Orphan section']));
+        self::assertTrue($cache->set($otherhash, [3 => 'Other section']));
 
         switch ($operation) {
             case 'context':
@@ -229,6 +307,9 @@ final class provider_test extends provider_testcase {
         self::assertEmpty($fs->get_area_files($context->id, self::COMPONENT, self::FILEAREA));
         self::assertTrue($DB->record_exists(self::TABLE, ['id' => $otheritemid, 'user_id' => $otheruser->id]));
         self::assertNotFalse($fs->get_file_by_id($otherfile->get_id()));
+        self::assertFalse($cache->get($ownedhash));
+        self::assertFalse($cache->get($orphanhash));
+        self::assertSame([3 => 'Other section'], $cache->get($otherhash));
     }
 
     /**

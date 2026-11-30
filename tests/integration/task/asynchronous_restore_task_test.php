@@ -166,6 +166,75 @@ final class asynchronous_restore_task_test extends \advanced_testcase
     }
 
     /**
+     * A pre-copy abort can report FINISHED_OK on Moodle 5.3 without having executed the copy plan.
+     */
+    public function test_pre_copy_abort_with_finished_status_cleans_up_and_records_not_started(): void {
+        global $DB, $USER;
+
+        $source = $this->create_course(1, [1 => 'Source section']);
+        $this->add_page($source, 1, 'Never copied');
+        $itemid = $this->copy_section_to_cart((int)$source->sections[1]->id);
+        $target = $this->create_course(1, [1 => 'Drop anchor']);
+        $beforecount = $DB->count_records('course_sections', ['course' => $target->id]);
+        self::assertTrue(item_into_section::execute($itemid, (int)$target->sections[1]->id, [], asnewsection: true));
+        $tasks = array_values(\core\task\manager::get_adhoc_tasks(asynchronous_restore_task::class));
+        self::assertCount(1, $tasks);
+        $queued = $tasks[0];
+
+        $livecontroller = null;
+        $restorefactory = $this->getMockBuilder(\block_sharing_cart\app\restore\factory::class)
+            ->setConstructorArgs([$this->factory])
+            ->onlyMethods(['restore_controller'])->getMock();
+        $restorefactory->method('restore_controller')->willReturnCallback(
+            function (\stored_file $file, int $courseid, int $userid) use (&$livecontroller): \restore_controller {
+                $livecontroller = $this->factory->restore()->restore_controller($file, $courseid, $userid);
+                return $livecontroller;
+            }
+        );
+        $factory = $this->getMockBuilder(factory::class)->onlyMethods(['restore'])->getMock();
+        $factory->method('restore')->willReturn($restorefactory);
+        $task = new class ($factory) extends asynchronous_restore_task {
+            public function __construct(private factory $testfactory) {
+            }
+
+            protected function factory(): factory {
+                return $this->testfactory;
+            }
+        };
+        $task->set_id($queued->get_id());
+        $task->set_userid($queued->get_userid());
+        $task->set_custom_data($queued->get_custom_data());
+
+        $restoreid = null;
+        \core\di::get(\core\hook\manager::class)->phpunit_redirect_hook(
+            before_sections_restored::class,
+            static function (before_sections_restored $hook) use (&$livecontroller, &$restoreid): void {
+                self::assertNotNull($livecontroller);
+                self::assertSame(\backup::STATUS_AWAITING, $livecontroller->get_status());
+                $restoreid = $hook->restoreid;
+                // Reproduce the misleading terminal status before the copy plan has been entered.
+                $livecontroller->set_status(\backup::STATUS_FINISHED_OK);
+                throw new \restore_controller_exception(
+                    'restore_not_executable_course_to_be_deleted',
+                    \backup::STATUS_FINISHED_OK
+                );
+            }
+        );
+        $task->execute();
+
+        self::assertNotNull($restoreid);
+        self::assertSame($beforecount, $DB->count_records('course_sections', ['course' => $target->id]));
+        self::assertFalse($DB->record_exists('page', ['course' => $target->id, 'name' => 'Never copied']));
+        self::assertSame((int)\backup::STATUS_FINISHED_ERR, (int)$DB->get_field(
+            'backup_controllers', 'status', ['backupid' => $restoreid], MUST_EXIST
+        ));
+        $outcome = $this->factory->restore()->outcomes()->get_recent((int)$USER->id, (int)$target->id)[$queued->get_id()];
+        self::assertFalse($outcome['succeeded']);
+        self::assertSame('not_started', $outcome['copy_state']);
+        self::assertTrue($task->get_custom_data()->noretry);
+    }
+
+    /**
      * A format hook can fail after Moodle has already copied the content.
      */
     public function test_post_restore_hook_error_preserves_copy_and_records_warning(): void {

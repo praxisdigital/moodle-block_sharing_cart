@@ -74,6 +74,7 @@ Feature: Subsection copies cannot restore unselected content from a shared backu
     When I press the enter key
     And I click on "#section-1 .clipboard_target" "css_element"
     And I wait until ".modal.show [data-action=save]" "css_element" exists
+    Then ".import_form .user-messages" "css_element" should not exist
     And I start keyboard navigation from the Sharing Cart test control ".modal.show [data-action=save]"
     And I press the enter key
     And I wait until ".queue-item" "css_element" exists

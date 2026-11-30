@@ -24,6 +24,10 @@ defined('MOODLE_INTERNAL') || die();
 /**
  * Recent task outcomes that remain available after Moodle drops the adhoc queue row.
  *
+ * Each user-scoped cache entry contains destination course IDs and up to 50 outcomes per course. An outcome stores the
+ * task ID, success state, copy state, failed item name, timestamp, destination section ID and course-refresh flag.
+ * Entries expire after one day.
+ *
  * @package block_sharing_cart
  * @copyright moxis
  * @license https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
@@ -91,7 +95,19 @@ final class outcome_repository {
      * @return array<int, array> Restore results keyed by task ID
      */
     public function get_recent(int $userid, int $courseid): array {
-        return $this->get_user_outcomes($userid)[$courseid] ?? [];
+        return $this->get_all_recent($userid)[$courseid] ?? [];
+    }
+
+    /**
+     * Get all unexpired restore outcomes for the user, grouped by destination course ID.
+     *
+     * The destination course and cart item do not need to exist for an outcome to be returned.
+     *
+     * @param int $userid Task owner
+     * @return array<int, array<int, array>> Outcomes grouped by course ID and keyed by task ID
+     */
+    public function get_all_recent(int $userid): array {
+        return $this->get_user_outcomes($userid);
     }
 
     /**

@@ -82,7 +82,18 @@ $string['old_version_module_info'] = 'Dette element blev backup\'et med en tidli
 $string['old_version_section_info'] = 'Denne sektion blev backup\'et med en tidligere version.';
 $string['original_course'] = 'Originalt kursus:';
 $string['pluginname'] = 'Delingskurv';
-$string['privacy:metadata:core_files'] = 'Delingskurven gemmer sikkerhedskopier i kurvejerens brugerkontekst.';
+$string['privacy:metadata:core_files'] = 'Delingskurven gemmer sikkerhedskopier i kurvejerens brugerkontekst.' .
+    ' Sikkerhedskopier eksporteres ikke ved anmodninger om persondata, da de kan indeholde data om andre brugere.';
+$string['privacy:metadata:restore_outcomes:copy_state'] = 'Hvor langt Moodle nåede med at kopiere elementet.';
+$string['privacy:metadata:restore_outcomes:course_id'] = 'ID for destinationskurset.';
+$string['privacy:metadata:restore_outcomes:name'] = 'Elementets navn, som vises ved en mislykket kopiering.';
+$string['privacy:metadata:restore_outcomes:refresh_course'] = 'Om destinationskurset skal opdateres.';
+$string['privacy:metadata:restore_outcomes:summary'] = 'Seneste kopieringsresultater gemmes i en brugerspecifik cache i op til' .
+    ' 24 timer, højst 50 resultater pr. destinationskursus.';
+$string['privacy:metadata:restore_outcomes:succeeded'] = 'Om kopieringen blev gennemført.';
+$string['privacy:metadata:restore_outcomes:task_id'] = 'ID for Moodles asynkrone opgave.';
+$string['privacy:metadata:restore_outcomes:time'] = 'Hvornår kopieringsresultatet blev registreret.';
+$string['privacy:metadata:restore_outcomes:to_section_id'] = 'ID for destinationssektionen.';
 $string['privacy:metadata:sharing_cart_items:file_id'] = 'Fil-ID\'et for backuppen';
 $string['privacy:metadata:sharing_cart_items:name'] = 'Navnet på elementet';
 $string['privacy:metadata:sharing_cart_items:old_instance_id'] = 'Det gamle instans-ID for elementet';

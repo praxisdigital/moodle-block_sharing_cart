@@ -56,6 +56,16 @@ class provider implements
             'timemodified' => 'privacy:metadata:sharing_cart_items:timemodified',
         ], 'privacy:metadata:sharing_cart_items:tabledesc');
         $collection->add_subsystem_link('core_files', [], 'privacy:metadata:core_files');
+        $collection->add_plugintype_link('cachestore', [
+            'course_id' => 'privacy:metadata:restore_outcomes:course_id',
+            'task_id' => 'privacy:metadata:restore_outcomes:task_id',
+            'succeeded' => 'privacy:metadata:restore_outcomes:succeeded',
+            'copy_state' => 'privacy:metadata:restore_outcomes:copy_state',
+            'name' => 'privacy:metadata:restore_outcomes:name',
+            'time' => 'privacy:metadata:restore_outcomes:time',
+            'to_section_id' => 'privacy:metadata:restore_outcomes:to_section_id',
+            'refresh_course' => 'privacy:metadata:restore_outcomes:refresh_course',
+        ], 'privacy:metadata:restore_outcomes:summary');
 
         return $collection;
     }
@@ -104,7 +114,6 @@ class provider implements
 
         $contextpath = [get_string('pluginname', 'block_sharing_cart')];
         $writer = writer::with_context($context);
-        $exportedids = [];
 
         $recordset = $DB->get_recordset_sql($sql, ['userid' => $userid]);
         foreach ($recordset as $record) {
@@ -124,23 +133,27 @@ class provider implements
 
             $itemid = (int)$record->id;
             $itempath = [...$contextpath, (string)$itemid];
-            $writer->export_data($itempath, $data)->export_area_files($itempath, 'block_sharing_cart', 'backup', $itemid);
-            $exportedids[$itemid] = true;
+            // Cart archives are opaque MBZ files and may contain data for other users. Export only the owner's row.
+            $writer->export_data($itempath, $data);
         }
 
         $recordset->close();
-        // Include any archives left behind by a missing cart row.
-        $files = $DB->get_fieldset_select(
-            'files',
-            'DISTINCT itemid',
-            'contextid = :contextid AND component = :component AND filearea = :filearea AND filename <> :directory',
-            [
-                'contextid' => $context->id, 'component' => 'block_sharing_cart', 'filearea' => 'backup', 'directory' => '.',
-            ]
-        );
-        foreach ($files as $itemid) {
-            if (!isset($exportedids[$itemid])) {
-                $writer->export_area_files([...$contextpath, (string)$itemid], 'block_sharing_cart', 'backup', (int)$itemid);
+
+        // Outcomes are keyed by user, not by a live cart row or destination course, so export them independently.
+        $outcomes = \block_sharing_cart\app\factory::make()->restore()->outcomes()->get_all_recent($userid);
+        foreach ($outcomes as $courseid => $courseoutcomes) {
+            foreach ($courseoutcomes as $taskid => $outcome) {
+                $outcomepath = [...$contextpath, 'restore outcomes', (string)$courseid, (string)$taskid];
+                $writer->export_data($outcomepath, (object)[
+                    'course_id' => (int)$courseid,
+                    'task_id' => (int)$outcome['id'],
+                    'succeeded' => (bool)$outcome['succeeded'],
+                    'copy_state' => (string)$outcome['copy_state'],
+                    'name' => (string)$outcome['name'],
+                    'time' => transform::datetime((int)$outcome['time']),
+                    'to_section_id' => (int)$outcome['to_section_id'],
+                    'refresh_course' => (bool)$outcome['refresh_course'],
+                ]);
             }
         }
     }
@@ -159,7 +172,20 @@ class provider implements
             return;
         }
 
-        get_file_storage()->delete_area_files($context->id, 'block_sharing_cart', 'backup');
+        $filestorage = get_file_storage();
+        $backupfiles = $filestorage->get_area_files(
+            $context->id,
+            'block_sharing_cart',
+            'backup',
+            false,
+            'id ASC',
+            false
+        );
+        $backuphandler = \block_sharing_cart\app\factory::make()->backup()->handler();
+        foreach ($backupfiles as $backupfile) {
+            $backuphandler->invalidate_cached_section_custom_names($backupfile);
+        }
+        $filestorage->delete_area_files($context->id, 'block_sharing_cart', 'backup');
         $DB->delete_records('block_sharing_cart_items', ['user_id' => $context->instanceid]);
         \block_sharing_cart\app\factory::make()->restore()->outcomes()->delete_for_user((int)$context->instanceid);
     }

@@ -119,6 +119,7 @@ class repository extends \block_sharing_cart\app\repository
         }
 
         if ($item->get_file_id() && $file = $fs->get_file_by_id($item->get_file_id())) {
+            $this->basefactory->backup()->handler()->invalidate_cached_section_custom_names($file);
             $file->delete();
         }
 

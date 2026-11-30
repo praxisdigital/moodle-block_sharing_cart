@@ -55,6 +55,17 @@ $CFG->backuptempdir = '/shared/path/backuptemp';
 
 The default `$CFG->tempdir/backup` is often local per front-end.
 
+Privacy and retention
+---------------------
+
+- Privacy exports include the requesting owner's Sharing Cart item metadata and recent restore outcomes. Backup archives
+  are omitted because an MBZ may contain quiz responses, grades, or other data belonging to other users; this also
+  applies to archives whose cart item row is missing.
+- Restore outcomes are stored in a user-scoped cache and are available for up to 24 hours, with at most 50 outcomes per
+  destination course. Each outcome contains the destination course ID, task ID, success state, copy state, failed item
+  name (when applicable), recorded time, destination section ID, and course-refresh flag. Privacy erasure removes the
+  user's outcomes and invalidates cached section titles for their deleted archives.
+
 ### Troubleshooting `error/missing_roles_xml_file`
 
 | Cause | What to check |

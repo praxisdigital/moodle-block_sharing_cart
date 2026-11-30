@@ -171,7 +171,12 @@ class asynchronous_restore_task extends \core\task\adhoc_task
             $succeeded = $rc->get_status() === \backup::STATUS_FINISHED_OK;
         } catch (\Throwable $e) {
             // Core marks the plan complete before notifying course_restored observers.
-            if ($rc?->get_status() === \backup::STATUS_FINISHED_OK) {
+            $abortedbeforecopy = $e instanceof \restore_controller_exception
+                && $e->errorcode === 'restore_not_executable_course_to_be_deleted';
+            if ($abortedbeforecopy) {
+                // Moodle 5.3 marks the controller finished before aborting on a destination course deletion.
+                $copystate = outcome_repository::COPY_NOT_STARTED;
+            } else if ($rc?->get_status() === \backup::STATUS_FINISHED_OK) {
                 $copystate = outcome_repository::COPY_COMPLETED;
             }
             if ($copystate !== outcome_repository::COPY_COMPLETED) {
@@ -615,7 +620,17 @@ class asynchronous_restore_task extends \core\task\adhoc_task
                 );
                 $setting = $task->get_setting('included');
                 if ((bool)$setting->get_value() !== $includeactivity) {
-                    $setting->set_value($includeactivity);
+                    if ($setting->get_status() === \base_setting::LOCKED_BY_PERMISSION) {
+                        // This scope is derived by the server from the cart item, not chosen in the restore UI.
+                        $setting->set_status(\base_setting::NOT_LOCKED);
+                        try {
+                            $setting->set_value($includeactivity);
+                        } finally {
+                            $setting->set_status(\base_setting::LOCKED_BY_PERMISSION);
+                        }
+                    } else {
+                        $setting->set_value($includeactivity);
+                    }
                 }
             }
         }

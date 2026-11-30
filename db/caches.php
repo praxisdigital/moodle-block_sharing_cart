@@ -25,7 +25,7 @@
 defined('MOODLE_INTERNAL') || die();
 
 $definitions = [
-    // Raw section titles keyed by archive content hash, never populated during dialog rendering.
+    // Raw section titles keyed by archive content hash, invalidated whenever the archive is deleted.
     'section_names' => [
         'mode' => cache_store::MODE_APPLICATION,
         'simplekeys' => true,

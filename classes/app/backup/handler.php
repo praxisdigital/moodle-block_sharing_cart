@@ -240,6 +240,16 @@ class handler
     }
 
     /**
+     * Invalidate title metadata when its archive is deleted.
+     *
+     * @param \stored_file $file
+     * @return void
+     */
+    public function invalidate_cached_section_custom_names(\stored_file $file): void {
+        \cache::make('block_sharing_cart', 'section_names')->delete($file->get_contenthash());
+    }
+
+    /**
      * Cache custom titles in one archive pass during backup processing, including nested section titles.
      *
      * TGZ's onlyfiles filter saves disk writes, not decompression: the entire archive is still streamed.
