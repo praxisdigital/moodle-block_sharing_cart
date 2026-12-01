@@ -66,6 +66,12 @@ class provider implements
             'to_section_id' => 'privacy:metadata:restore_outcomes:to_section_id',
             'refresh_course' => 'privacy:metadata:restore_outcomes:refresh_course',
         ], 'privacy:metadata:restore_outcomes:summary');
+        $collection->add_database_table('task_adhoc', [
+            'id' => 'privacy:metadata:pending_restores:task_id',
+            'userid' => 'privacy:metadata:pending_restores:user_id',
+            'customdata' => 'privacy:metadata:pending_restores:customdata',
+            'nextruntime' => 'privacy:metadata:pending_restores:scheduled_time',
+        ], 'privacy:metadata:pending_restores:summary');
 
         return $collection;
     }
@@ -159,6 +165,21 @@ class provider implements
                 ]);
             }
         }
+
+        // Task custom data contains a full snapshot; export only the fields needed to identify the queued restore.
+        $pendingrestores = \block_sharing_cart\app\factory::make()->restore()->handler()
+            ->get_user_pending_restore_summaries($userid);
+        foreach ($pendingrestores as $taskid => $restore) {
+            $taskpath = [...$contextpath, 'pending restores', (string)$taskid];
+            $writer->export_data($taskpath, (object)[
+                'task_id' => $restore['task_id'],
+                'destination_course_id' => $restore['destination_course_id'],
+                'item_id' => $restore['item_id'],
+                'item_name' => $restore['item_name'],
+                'item_type' => $restore['item_type'],
+                'scheduled_time' => transform::datetime($restore['scheduled_time']),
+            ]);
+        }
     }
 
     /**
@@ -183,14 +204,19 @@ class provider implements
             throw new \moodle_exception('locktimeout');
         }
         try {
-            // Block new restore submissions while active workers complete or queued work is cancelled.
-            $lifecyclelock = $restorehandler->acquire_user_lifecycle_lock($userid);
-            if (!$lifecyclelock) {
+            // Backup finalization is short and shares this lock, but active restore workers do not hold it.
+            $backuplock = $restorehandler->acquire_user_backup_finalization_lock($userid);
+            if (!$backuplock) {
                 throw new \moodle_exception('locktimeout');
             }
             try {
-                // Prevent a pending or active worker from using its item snapshot after erasure completes.
-                $restorehandler->delete_user_pending_restores($userid);
+                // Cancel task rows and erase outcomes under the same short lock used by outcome publication.
+                $restore->outcomes()->delete_for_user(
+                    $userid,
+                    static function () use ($restorehandler, $userid): void {
+                        $restorehandler->delete_user_pending_restores($userid);
+                    }
+                );
 
                 $filestorage = get_file_storage();
                 $backupfiles = $filestorage->get_area_files(
@@ -207,9 +233,8 @@ class provider implements
                 }
                 $filestorage->delete_area_files($context->id, 'block_sharing_cart', 'backup');
                 $DB->delete_records('block_sharing_cart_items', ['user_id' => $userid]);
-                $restore->outcomes()->delete_for_user($userid);
             } finally {
-                $lifecyclelock->release();
+                $backuplock->release();
             }
         } finally {
             $queuelock->release();

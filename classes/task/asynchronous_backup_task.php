@@ -274,10 +274,11 @@ class asynchronous_backup_task extends \core\task\adhoc_task {
 
             $customdata = $this->get_custom_data();
             $item = $customdata->item ?? null;
-            $rootitem = $this->factory()->item()->repository()->get_by_id($item->id);
-            if (!$rootitem) {
+            $itemid = (int)($item->id ?? 0);
+            $userid = (int)($item->user_id ?? 0);
+            if ($itemid <= 0 || $userid <= 0) {
                 throw new \Exception(
-                    "Couldn't fetch item (id: {$item->id})"
+                    'Backup task is missing the cart item ID or owner.'
                 );
             }
 
@@ -295,22 +296,42 @@ class asynchronous_backup_task extends \core\task\adhoc_task {
                 throw new \Exception("No backup file found in results");
             }
 
-            $this->output("Copying backup file into sharing cart...");
-            $sharingcartfile = $this->copy_backup_file_to_sharing_cart_filearea($file, $rootitem);
+            $restorehandler = $this->factory()->restore()->handler();
+            $lock = $restorehandler->acquire_user_backup_finalization_lock($userid);
+            if (!$lock) {
+                $file->delete();
+                throw new \moodle_exception('locktimeout');
+            }
 
-            $this->output("Deleting original backup file...");
-            $file->delete();
+            try {
+                // Erasure may have removed the item while this backup was running; never recreate its archive.
+                $repository = $this->factory()->item()->repository();
+                $rootitem = $repository->get_by_id($itemid);
+                if (!$rootitem || $rootitem->get_user_id() !== $userid) {
+                    $this->output('Cart item was erased before archive finalization; discarding the backup.');
+                    $file->delete();
+                    return;
+                }
 
-            $this->output("Updating items in sharing cart using contents of backup file...");
-            $sectiontree = array_map(
-                static fn(object|array $node): array => (array)$node,
-                (array)($customdata->backup_settings->section_tree ?? [])
-            );
-            $this->factory()->item()->repository()->update_sharing_cart_item_with_backup_file(
-                $rootitem,
-                $sharingcartfile,
-                $sectiontree
-            );
+                $this->output('Copying backup file into sharing cart...');
+                $sharingcartfile = $this->copy_backup_file_to_sharing_cart_filearea($file, $rootitem);
+
+                $this->output('Deleting original backup file...');
+                $file->delete();
+
+                $this->output('Updating items in sharing cart using contents of backup file...');
+                $sectiontree = array_map(
+                    static fn(object|array $node): array => (array)$node,
+                    (array)($customdata->backup_settings->section_tree ?? [])
+                );
+                $repository->update_sharing_cart_item_with_backup_file(
+                    $rootitem,
+                    $sharingcartfile,
+                    $sectiontree
+                );
+            } finally {
+                $lock->release();
+            }
 
             $this->output('Executing after_backup_finished_hook completed...');
         } catch (\Exception $e) {

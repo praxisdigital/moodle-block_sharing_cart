@@ -29,9 +29,18 @@
  * @param object $file
  */
 function block_sharing_cart_after_file_deleted(object $file): void {
-    $basefactory = \block_sharing_cart\app\factory::make();
+    if (
+        ($file->component ?? null) !== 'block_sharing_cart' ||
+        ($file->filearea ?? null) !== 'backup' ||
+        ($file->filename ?? null) === '.'
+    ) {
+        return;
+    }
 
-    if ($item = $basefactory->item()->repository()->get_by_file_id($file->id)) {
+    $basefactory = \block_sharing_cart\app\factory::make();
+    $basefactory->backup()->handler()->invalidate_cached_section_custom_names_by_hash((string)$file->contenthash);
+
+    if ($item = $basefactory->item()->repository()->get_by_file_id((int)$file->id)) {
         $basefactory->item()->repository()->delete_by_id($item->get_id());
     }
 }

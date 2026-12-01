@@ -80,19 +80,23 @@ final class asynchronous_backup_task_test extends \advanced_testcase
      * @param asynchronous_backup_task $task
      * @return asynchronous_backup_task
      */
-    private function create_task(asynchronous_backup_task $task): asynchronous_backup_task {
-        return new class ($task) extends asynchronous_backup_task {
+    private function create_task(asynchronous_backup_task $task, ?callable $beforefinalize = null): asynchronous_backup_task {
+        return new class ($task, $beforefinalize) extends asynchronous_backup_task {
             /** @var asynchronous_backup_task $task */
             private asynchronous_backup_task $task;
+            /** @var ?\Closure Callback run immediately before backup finalization. */
+            private ?\Closure $beforefinalize;
 
             /**
              * __construct
              *
              * @param asynchronous_backup_task $task
+             * @param callable|null $beforefinalize
              */
-            public function __construct(asynchronous_backup_task $task) {
+            public function __construct(asynchronous_backup_task $task, ?callable $beforefinalize = null) {
                 $this->task = $task;
                 $this->task->output = false;
+                $this->beforefinalize = $beforefinalize === null ? null : \Closure::fromCallable($beforefinalize);
             }
 
             /**
@@ -166,6 +170,9 @@ final class asynchronous_backup_task_test extends \advanced_testcase
              * @return void
              */
             protected function after_backup_finished_hook(\backup_controller $backupcontroller): void {
+                if ($this->beforefinalize !== null) {
+                    ($this->beforefinalize)();
+                }
                 $this->task->after_backup_finished_hook($backupcontroller);
             }
 
@@ -178,6 +185,16 @@ final class asynchronous_backup_task_test extends \advanced_testcase
              */
             public function call(string $method, mixed ...$args): mixed {
                 return $this->task->{$method}(...$args);
+            }
+
+            /**
+             * Run the wrapped finalization hook, including the race-injection callback.
+             *
+             * @param \backup_controller $backupcontroller
+             * @return void
+             */
+            public function finalize(\backup_controller $backupcontroller): void {
+                $this->after_backup_finished_hook($backupcontroller);
             }
         };
     }
@@ -402,6 +419,57 @@ final class asynchronous_backup_task_test extends \advanced_testcase
         $childitems = $this->factory->item()->repository()->get_by_parent_item_id($item->get_id());
         self::assertCount(1, $childitems);
         self::assertSame('mod_quiz', $childitems->first()->get_type());
+    }
+
+    /**
+     * A backup completed before erasure must not recreate its archive during finalization.
+     */
+    public function test_erasure_before_backup_finalization_discards_temporary_archive(): void {
+        global $DB, $USER;
+        self::setAdminUser();
+
+        $generator = self::getDataGenerator();
+        $course = $generator->create_course();
+        $section = $this->create_section($course->id, ['name' => 'Erased backup section']);
+        $generator->create_module('page', [
+            'course' => $course->id,
+            'section' => $section->section,
+            'name' => 'Erased backup page',
+        ]);
+        $item = $this->factory->item()->repository()->insert_section(
+            $section,
+            $USER->id,
+            null,
+            entity::STATUS_AWAITING_BACKUP
+        );
+
+        $backup = $this->factory->backup()->handler()->backup_section(
+            $section,
+            $item,
+            ['users' => false, 'anonymize' => false]
+        );
+        $task = $this->create_task(
+            $backup['task'],
+            function () use ($item): void {
+                self::assertTrue($this->factory->item()->repository()->delete_by_id($item->get_id()));
+            }
+        );
+
+        $controller = $backup['controller'];
+        $task->call('before_backup_started_hook', $controller);
+        \backup_controller_dbops::apply_version_and_release();
+        $controller->execute_plan();
+        $task->finalize($controller);
+        $controller->destroy();
+
+        self::assertFalse($DB->record_exists('block_sharing_cart_items', ['id' => $item->get_id()]));
+        self::assertEmpty(get_file_storage()->get_area_files(
+            \context_user::instance((int)$USER->id)->id,
+            'block_sharing_cart',
+            'backup',
+            $item->get_id(),
+            false
+        ));
     }
 
     /**

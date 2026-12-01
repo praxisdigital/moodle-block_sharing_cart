@@ -70,18 +70,53 @@ final class outcome_repository {
             return false;
         }
         try {
-            $bycourse = $this->get_user_outcomes($userid);
-            $outcomes = $bycourse[$courseid] ?? [];
-            unset($outcomes[$taskid]);
-            $outcomes = [$taskid => [
+            return $this->save_locked($userid, $courseid, $taskid, $succeeded, $name, $destination, $copystate);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * Store a terminal outcome only while the task row still exists, synchronized with privacy cancellation.
+     *
+     * @param int $userid Task owner
+     * @param int $courseid Destination course
+     * @param int $taskid Moodle adhoc task ID
+     * @param bool $succeeded Whether the restore completed
+     * @param string $name Plain-text name of the item
+     * @param array $destination Refresh metadata: integer to_section_id and boolean refresh_course
+     * @param string $copystate How far Moodle got when copying the content
+     * @return bool Whether the outcome was stored
+     */
+    public function save_if_pending_restore(
+        int $userid,
+        int $courseid,
+        int $taskid,
+        bool $succeeded,
+        string $name,
+        array $destination,
+        string $copystate
+    ): bool {
+        global $DB;
+
+        $key = $this->key($userid);
+        $lock = \core\lock\lock_config::get_lock_factory('block_sharing_cart_restore_outcomes')->get_lock($key, 5);
+        if (!$lock) {
+            return false;
+        }
+        try {
+            $pending = $DB->record_exists('task_adhoc', [
                 'id' => $taskid,
-                'succeeded' => $succeeded,
-                'copy_state' => $copystate,
-                'name' => $succeeded ? '' : $name,
-                'time' => time(),
-            ] + $destination] + $outcomes;
-            $bycourse[$courseid] = array_slice($outcomes, 0, self::MAX_OUTCOMES, true);
-            return \cache::make('block_sharing_cart', 'restore_outcomes')->set($key, $bycourse);
+                'classname' => \core\task\manager::get_canonical_class_name(
+                    \block_sharing_cart\task\asynchronous_restore_task::class
+                ),
+                'userid' => $userid,
+            ]);
+            if (!$pending) {
+                return false;
+            }
+
+            return $this->save_locked($userid, $courseid, $taskid, $succeeded, $name, $destination, $copystate);
         } finally {
             $lock->release();
         }
@@ -125,17 +160,56 @@ final class outcome_repository {
      *
      * @param int $userid Task owner
      */
-    public function delete_for_user(int $userid): void {
+    public function delete_for_user(int $userid, ?callable $beforedelete = null): void {
         $key = $this->key($userid);
         $lock = \core\lock\lock_config::get_lock_factory('block_sharing_cart_restore_outcomes')->get_lock($key, 5);
         if (!$lock) {
             throw new \moodle_exception('locktimeout');
         }
         try {
+            if ($beforedelete !== null) {
+                $beforedelete();
+            }
             \cache::make('block_sharing_cart', 'restore_outcomes')->delete($key);
         } finally {
             $lock->release();
         }
+    }
+
+    /**
+     * Store an outcome while the caller holds this user's outcome lock.
+     *
+     * @param int $userid Task owner
+     * @param int $courseid Destination course
+     * @param int $taskid Moodle adhoc task ID
+     * @param bool $succeeded Whether the restore completed
+     * @param string $name Plain-text name of the item
+     * @param array $destination Refresh metadata
+     * @param string $copystate How far Moodle got when copying the content
+     * @return bool Whether the outcome was stored
+     */
+    private function save_locked(
+        int $userid,
+        int $courseid,
+        int $taskid,
+        bool $succeeded,
+        string $name,
+        array $destination,
+        string $copystate
+    ): bool {
+        $key = $this->key($userid);
+        $bycourse = $this->get_user_outcomes($userid);
+        $outcomes = $bycourse[$courseid] ?? [];
+        unset($outcomes[$taskid]);
+        $outcomes = [$taskid => [
+            'id' => $taskid,
+            'succeeded' => $succeeded,
+            'copy_state' => $copystate,
+            'name' => $succeeded ? '' : $name,
+            'time' => time(),
+        ] + $destination] + $outcomes;
+        $bycourse[$courseid] = array_slice($outcomes, 0, self::MAX_OUTCOMES, true);
+        return \cache::make('block_sharing_cart', 'restore_outcomes')->set($key, $bycourse);
     }
 
     /**

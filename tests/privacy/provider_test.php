@@ -101,6 +101,13 @@ final class provider_test extends provider_testcase {
             'to_section_id',
             'refresh_course',
         ], array_keys($cachestorelinks[0]->get_privacy_fields()));
+
+        $tasktables = array_values(array_filter(
+            $metadata,
+            static fn($type): bool => $type instanceof database_table && $type->get_name() === 'task_adhoc',
+        ));
+        self::assertCount(1, $tasktables);
+        self::assertSame(['id', 'userid', 'customdata', 'nextruntime'], array_keys($tasktables[0]->get_privacy_fields()));
     }
 
     /**
@@ -111,10 +118,14 @@ final class provider_test extends provider_testcase {
         $empty = user_context::instance($generator->create_user()->id);
         $rowonly = user_context::instance($generator->create_user()->id);
         $fileonly = user_context::instance($generator->create_user()->id);
+        $pendingonly = user_context::instance($generator->create_user()->id);
         $this->create_item($rowonly->instanceid, 'Row only');
         $this->create_backup($fileonly, 0, 'file-only.mbz');
+        $this->queue_pending_restore($pendingonly->instanceid, 0, [
+            'item' => ['id' => 41, 'name' => 'Pending only', 'type' => 'mod_page'],
+        ]);
 
-        foreach ([$empty, $rowonly, $fileonly] as $context) {
+        foreach ([$empty, $rowonly, $fileonly, $pendingonly] as $context) {
             $hasdata = $context !== $empty;
             $contexts = provider::get_contexts_for_userid($context->instanceid);
             self::assertEquals($hasdata ? [$context->id] : [], $contexts->get_contextids());
@@ -261,6 +272,54 @@ final class provider_test extends provider_testcase {
         self::assertSame(outcome_repository::COPY_NOT_STARTED, $outcome->copy_state);
         self::assertFalse($export->has_any_data([
             get_string('pluginname', self::COMPONENT), 'restore outcomes', (string)$courseid, '12342',
+        ]));
+        self::assertFalse(writer::with_context($othercontext)->has_any_data());
+    }
+
+    /**
+     * Pending restore exports contain a safe summary, never serialized task custom data.
+     */
+    public function test_export_user_data_includes_safe_pending_restore_summary_only(): void {
+        $generator = self::getDataGenerator();
+        $owner = $generator->create_user();
+        $other = $generator->create_user();
+        $context = user_context::instance($owner->id);
+        $othercontext = user_context::instance($other->id);
+        $taskid = $this->queue_pending_restore((int)$owner->id, 531, [
+            'courseid' => 531,
+            'item' => [
+                'id' => 412,
+                'name' => 'Pending restore page',
+                'type' => 'mod_page',
+                'private_snapshot_field' => 'must not be exported',
+            ],
+            'backup_settings' => [
+                'course_modules_to_include' => [901, 902],
+                'secret_setting' => 'must not be exported',
+            ],
+        ]);
+        $othertaskid = $this->queue_pending_restore((int)$other->id, 532, [
+            'courseid' => 532,
+            'item' => ['id' => 413, 'name' => 'Other pending page', 'type' => 'mod_page'],
+        ]);
+
+        provider::export_user_data(new approved_contextlist($owner, self::COMPONENT, [$context->id, $othercontext->id]));
+
+        $export = writer::with_context($context);
+        $path = [get_string('pluginname', self::COMPONENT), 'pending restores', (string)$taskid];
+        $data = $export->get_data($path);
+        self::assertInstanceOf(\stdClass::class, $data);
+        self::assertSame($taskid, $data->task_id);
+        self::assertSame(531, $data->destination_course_id);
+        self::assertSame(412, $data->item_id);
+        self::assertSame('Pending restore page', $data->item_name);
+        self::assertSame('mod_page', $data->item_type);
+        self::assertIsString($data->scheduled_time);
+        self::assertObjectNotHasProperty('customdata', $data);
+        self::assertObjectNotHasProperty('backup_settings', $data);
+        self::assertObjectNotHasProperty('private_snapshot_field', $data);
+        self::assertFalse($export->has_any_data([
+            get_string('pluginname', self::COMPONENT), 'pending restores', (string)$othertaskid,
         ]));
         self::assertFalse(writer::with_context($othercontext)->has_any_data());
     }
@@ -440,6 +499,34 @@ final class provider_test extends provider_testcase {
     }
 
     /**
+     * Core's file-deletion callback invalidates only Sharing Cart backup hashes after the file record is gone.
+     */
+    public function test_core_file_deletion_invalidates_only_sharing_cart_backup_cache(): void {
+        $context = user_context::instance(self::getDataGenerator()->create_user()->id);
+        $backupfile = $this->create_backup($context, 0, 'deleted-backup.mbz');
+        $hash = $backupfile->get_contenthash();
+        $cache = \cache::make(self::COMPONENT, 'section_names');
+        self::assertTrue($cache->set($hash, [7 => 'Cached title']));
+
+        $unrelatedfile = get_file_storage()->create_file_from_string([
+            'contextid' => $context->id,
+            'component' => self::COMPONENT,
+            'filearea' => 'unrelated',
+            'itemid' => 0,
+            'filepath' => '/',
+            'filename' => 'unrelated.txt',
+            'userid' => $context->instanceid,
+        ], 'Sharing Cart privacy fixture: deleted-backup.mbz');
+        self::assertSame($hash, $unrelatedfile->get_contenthash());
+
+        $unrelatedfile->delete();
+        self::assertSame([7 => 'Cached title'], $cache->get($hash));
+
+        $backupfile->delete();
+        self::assertFalse($cache->get($hash));
+    }
+
+    /**
      * Insert a cart row without running the backup task.
      *
      * @param int $userid Owner of the cart item.
@@ -480,5 +567,21 @@ final class provider_test extends provider_testcase {
             'filename' => $filename,
             'userid' => $context->instanceid,
         ], 'Sharing Cart privacy fixture: ' . $filename);
+    }
+
+    /**
+     * Queue a restore task with the supplied snapshot for privacy-provider tests.
+     *
+     * @param int $userid Owner of the queued restore.
+     * @param int $courseid Restore destination.
+     * @param array $customdata Serialized task snapshot.
+     * @return int Queued task ID.
+     */
+    private function queue_pending_restore(int $userid, int $courseid, array $customdata): int {
+        $task = new \block_sharing_cart\task\asynchronous_restore_task();
+        $customdata['courseid'] = $customdata['courseid'] ?? $courseid;
+        $task->set_custom_data($customdata);
+        $task->set_userid($userid);
+        return (int)\core\task\manager::queue_adhoc_task($task);
     }
 }

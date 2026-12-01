@@ -246,7 +246,20 @@ class handler
      * @return void
      */
     public function invalidate_cached_section_custom_names(\stored_file $file): void {
-        \cache::make('block_sharing_cart', 'section_names')->delete($file->get_contenthash());
+        $this->invalidate_cached_section_custom_names_by_hash($file->get_contenthash());
+    }
+
+    /**
+     * Invalidate title metadata using a file record after core has removed the stored file.
+     *
+     * @param string $contenthash Deleted archive content hash.
+     * @return void
+     */
+    public function invalidate_cached_section_custom_names_by_hash(string $contenthash): void {
+        if ($contenthash === '') {
+            return;
+        }
+        \cache::make('block_sharing_cart', 'section_names')->delete($contenthash);
     }
 
     /**

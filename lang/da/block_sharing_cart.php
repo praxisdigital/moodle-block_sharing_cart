@@ -94,6 +94,16 @@ $string['privacy:metadata:restore_outcomes:summary'] = 'Seneste kopieringsresult
 $string['privacy:metadata:restore_outcomes:task_id'] = 'ID for Moodles asynkrone opgave.';
 $string['privacy:metadata:restore_outcomes:time'] = 'Hvornår kopieringsresultatet blev registreret.';
 $string['privacy:metadata:restore_outcomes:to_section_id'] = 'ID for destinationssektionen.';
+$string['privacy:metadata:pending_restores:customdata'] =
+    'Opgavens data indeholder et øjebliksbillede af elementet i delingskurven' .
+    ' og gendannelsesindstillingerne.' .
+    ' Eksporten indeholder kun opgave-ID, destinationskursus-ID, element-ID, navn, type og planlagt tidspunkt.';
+$string['privacy:metadata:pending_restores:scheduled_time'] = 'Hvornår Moodle er planlagt til at køre gendannelsen.';
+$string['privacy:metadata:pending_restores:summary'] = 'Afventende gendannelser fra Delingskurven gemmes som asynkrone' .
+    ' Moodle-opgaver.' .
+    ' Identificerende metadata medtages i eksporten, men ikke de rå opgavedata.';
+$string['privacy:metadata:pending_restores:task_id'] = 'ID for Moodles asynkrone opgave.';
+$string['privacy:metadata:pending_restores:user_id'] = 'ID for brugeren, der anmodede om gendannelsen.';
 $string['privacy:metadata:sharing_cart_items:file_id'] = 'Fil-ID\'et for backuppen';
 $string['privacy:metadata:sharing_cart_items:name'] = 'Navnet på elementet';
 $string['privacy:metadata:sharing_cart_items:old_instance_id'] = 'Det gamle instans-ID for elementet';

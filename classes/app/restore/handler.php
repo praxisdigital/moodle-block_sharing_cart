@@ -32,8 +32,11 @@ class handler
     /** @var string Lock factory shared by queueing and privacy erasure. */
     private const USER_QUEUE_LOCK_FACTORY = 'block_sharing_cart_restore_queue';
 
-    /** @var string Lock factory shared by restore workers and privacy erasure. */
+    /** @var string Lock factory that serializes restore workers for one user. */
     private const USER_LIFECYCLE_LOCK_FACTORY = 'block_sharing_cart_restore_lifecycle';
+
+    /** @var string Lock factory shared by backup finalization and privacy erasure. */
+    private const USER_BACKUP_FINALIZATION_LOCK_FACTORY = 'block_sharing_cart_backup_finalization';
 
     /** @var basefactory $basefactory */
     private basefactory $basefactory;
@@ -62,10 +65,24 @@ class handler
     }
 
     /**
+     * Acquire the short-lived per-user lock for finalizing a backup into the cart.
+     *
+     * @param int $userid Owner of the Sharing Cart items and backup tasks.
+     * @param int $timeout Maximum time to wait for the lock, in seconds.
+     * @return \core\lock\lock|null Acquired lock, or null if unavailable.
+     */
+    public function acquire_user_backup_finalization_lock(int $userid, int $timeout = 30): ?\core\lock\lock {
+        return \core\lock\lock_config::get_lock_factory(self::USER_BACKUP_FINALIZATION_LOCK_FACTORY)->get_lock(
+            'user_' . $userid,
+            $timeout
+        );
+    }
+
+    /**
      * Acquire the short-lived per-user queue lock.
      *
      * Queueing uses a separate lock so new restores can be queued while another restore is running. Privacy erasure
-     * holds this lock while it waits for the execution lock, preventing a new task from being added during erasure.
+     * holds this lock only while it cancels queued work and removes the owner's data.
      *
      * @param int $userid Owner of the Sharing Cart items and restore tasks.
      * @param int $timeout Maximum time to wait for the lock, in seconds.
@@ -95,9 +112,47 @@ class handler
     }
 
     /**
-     * Cancel the user's queued or running restore task rows while holding their lifecycle lock.
+     * Get a safe summary of the user's pending restores without returning raw task custom data.
      *
-     * A worker that already holds an in-memory copy of a task must still check that its row exists before restoring.
+     * @param int $userid Owner of the restore tasks.
+     * @return array<int, array{task_id: int, destination_course_id: int, item_id: int, item_name: string,
+     *     item_type: string, scheduled_time: int}> Pending task summaries, keyed by task ID.
+     */
+    public function get_user_pending_restore_summaries(int $userid): array {
+        $tasks = $this->basefactory->moodle()->db()->get_records(
+            'task_adhoc',
+            [
+                'classname' => \core\task\manager::get_canonical_class_name(asynchronous_restore_task::class),
+                'userid' => $userid,
+            ],
+            'id ASC',
+            'id, nextruntime, customdata'
+        );
+
+        $summaries = [];
+        foreach ($tasks as $task) {
+            $customdata = json_decode((string)$task->customdata);
+            $item = $customdata->item ?? null;
+            $itemname = clean_param((string)($item->name ?? ''), PARAM_TEXT);
+            $itemtype = clean_param((string)($item->type ?? ''), PARAM_TEXT);
+            $summaries[(int)$task->id] = [
+                'task_id' => (int)$task->id,
+                'destination_course_id' => (int)($customdata->courseid ?? 0),
+                'item_id' => (int)($item->id ?? 0),
+                'item_name' => \core_text::substr($itemname, 0, 100),
+                'item_type' => \core_text::substr($itemtype, 0, 100),
+                'scheduled_time' => (int)$task->nextruntime,
+            ];
+        }
+
+        return $summaries;
+    }
+
+    /**
+     * Cancel the user's queued or running restore task rows.
+     *
+     * Call this while holding the outcome repository's per-user lock. Workers use that same short lock to check the
+     * task row before publishing an outcome, so a worker with an in-memory task snapshot cannot republish erased data.
      *
      * @param int $userid Owner whose restore tasks should be cancelled.
      * @return void
