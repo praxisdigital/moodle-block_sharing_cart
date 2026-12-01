@@ -330,6 +330,85 @@ final class restore_item_scope_test extends \advanced_testcase {
     }
 
     /**
+     * Restoring an activity from a shared section excludes its permission-locked wrapper section.
+     */
+    public function test_activity_restore_omits_permission_locked_wrapper_without_configure_capability(): void {
+        global $DB;
+
+        [$source, $rootid] = $this->course('Source root');
+        $this->activity($source, $rootid, 'Chosen page');
+        $this->activity($source, $rootid, 'Unrelated sibling page');
+        $subsection = $this->activity($source, $rootid, 'Unrelated subsection', 'subsection');
+        $delegatedsectionid = (int)$DB->get_field('course_sections', 'id', [
+            'course' => $source->id,
+            'component' => 'mod_subsection',
+            'itemid' => $subsection->id,
+        ], MUST_EXIST);
+        $this->activity($source, $delegatedsectionid, 'Unrelated nested page');
+        [$target, $targetid] = $this->course('Target root');
+
+        $generator = self::getDataGenerator();
+        $teacher = $generator->create_user();
+        $roleid = (int)$DB->get_field('role', 'id', ['shortname' => 'editingteacher'], MUST_EXIST);
+        $generator->enrol_user($teacher->id, $source->id, $roleid);
+        $generator->enrol_user($teacher->id, $target->id, $roleid);
+        $targetcontext = \core\context\course::instance($target->id);
+        assign_capability('moodle/restore:configure', CAP_PREVENT, $roleid, $targetcontext->id);
+        self::setUser($teacher);
+        self::assertFalse(has_capability('moodle/restore:configure', $targetcontext));
+
+        $backup = section_into_sharing_cart::execute($rootid, ['users' => false, 'anonymize' => false]);
+        $this->runAdhocTasks(asynchronous_backup_task::class);
+        $repository = factory::make()->item()->repository();
+        $root = $repository->get_by_id((int)$backup->id);
+        $chosen = null;
+        foreach ($repository->get_recursively_by_parent_id($root->get_id()) as $item) {
+            if ($item->get_name() === 'Chosen page') {
+                $chosen = $item;
+            }
+        }
+        self::assertNotNull($chosen);
+
+        // Confirm this backup's wrapper is included but locked before applying the item scope.
+        $controller = factory::make()->restore()->restore_controller(
+            $repository->get_stored_file_by_item($root),
+            (int)$target->id,
+            (int)$teacher->id
+        );
+        try {
+            $lockedregularwrapper = false;
+            $lockeddelegatedwrapper = false;
+            foreach ($controller->get_plan()->get_tasks() as $task) {
+                if (
+                    $task instanceof \restore_section_task &&
+                    $task->get_setting('included')->get_value() &&
+                    $task->get_setting('included')->get_status() === \base_setting::LOCKED_BY_PERMISSION
+                ) {
+                    if ($task->get_delegated_cm() === null) {
+                        $lockedregularwrapper = true;
+                    } else {
+                        $lockeddelegatedwrapper = true;
+                    }
+                }
+            }
+            self::assertTrue($lockedregularwrapper);
+            self::assertTrue($lockeddelegatedwrapper);
+        } finally {
+            $controller->destroy();
+        }
+
+        self::assertTrue(item_into_section::execute($chosen->get_id(), $targetid, []));
+        $this->runAdhocTasks(asynchronous_restore_task::class);
+        self::assertStringNotContainsString('Exception thrown during restore execution', $this->getActualOutputForAssertion());
+        self::assertFalse(has_capability('moodle/restore:configure', $targetcontext));
+        self::assertTrue($DB->record_exists('page', ['course' => $target->id, 'name' => 'Chosen page']));
+        self::assertFalse($DB->record_exists('page', ['course' => $target->id, 'name' => 'Unrelated sibling page']));
+        self::assertFalse($DB->record_exists('page', ['course' => $target->id, 'name' => 'Unrelated nested page']));
+        self::assertFalse($DB->record_exists('subsection', ['course' => $target->id, 'name' => 'Unrelated subsection']));
+        self::assertSame(1, $DB->count_records('course_modules', ['course' => $target->id]));
+    }
+
+    /**
      * Scoping subsection activities must retain the selected quiz's question dependencies.
      *
      * @param bool $deletesource whether the source course and its questions are removed before restoring

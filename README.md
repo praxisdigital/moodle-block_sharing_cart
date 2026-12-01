@@ -63,8 +63,8 @@ Privacy and retention
   applies to archives whose cart item row is missing.
 - Restore outcomes are stored in a user-scoped cache and are available for up to 24 hours, with at most 50 outcomes per
   destination course. Each outcome contains the destination course ID, task ID, success state, copy state, failed item
-  name (when applicable), recorded time, destination section ID, and course-refresh flag. Privacy erasure removes the
-  user's outcomes and invalidates cached section titles for their deleted archives.
+  name (when applicable), recorded time, destination section ID, and course-refresh flag. Privacy erasure cancels the
+  user's pending restores, removes their outcomes, and invalidates cached section titles for deleted archives.
 
 ### Troubleshooting `error/missing_roles_xml_file`
 

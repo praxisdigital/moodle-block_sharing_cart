@@ -87,8 +87,11 @@ class provider implements
             'userid' => $userid, 'contextlevel' => CONTEXT_USER, 'component' => 'block_sharing_cart',
             'filearea' => 'backup', 'directory' => '.',
         ]);
-        $outcomes = \block_sharing_cart\app\factory::make()->restore()->outcomes();
-        if ($contextlist->count() === 0 && $outcomes->has_user_outcomes($userid)) {
+        $restore = \block_sharing_cart\app\factory::make()->restore();
+        if (
+            $contextlist->count() === 0 &&
+            ($restore->outcomes()->has_user_outcomes($userid) || $restore->handler()->has_user_pending_restores($userid))
+        ) {
             $contextlist->add_user_context($userid);
         }
         return $contextlist;
@@ -172,22 +175,45 @@ class provider implements
             return;
         }
 
-        $filestorage = get_file_storage();
-        $backupfiles = $filestorage->get_area_files(
-            $context->id,
-            'block_sharing_cart',
-            'backup',
-            false,
-            'id ASC',
-            false
-        );
-        $backuphandler = \block_sharing_cart\app\factory::make()->backup()->handler();
-        foreach ($backupfiles as $backupfile) {
-            $backuphandler->invalidate_cached_section_custom_names($backupfile);
+        $userid = (int)$context->instanceid;
+        $restore = \block_sharing_cart\app\factory::make()->restore();
+        $restorehandler = $restore->handler();
+        $queuelock = $restorehandler->acquire_user_queue_lock($userid);
+        if (!$queuelock) {
+            throw new \moodle_exception('locktimeout');
         }
-        $filestorage->delete_area_files($context->id, 'block_sharing_cart', 'backup');
-        $DB->delete_records('block_sharing_cart_items', ['user_id' => $context->instanceid]);
-        \block_sharing_cart\app\factory::make()->restore()->outcomes()->delete_for_user((int)$context->instanceid);
+        try {
+            // Block new restore submissions while active workers complete or queued work is cancelled.
+            $lifecyclelock = $restorehandler->acquire_user_lifecycle_lock($userid);
+            if (!$lifecyclelock) {
+                throw new \moodle_exception('locktimeout');
+            }
+            try {
+                // Prevent a pending or active worker from using its item snapshot after erasure completes.
+                $restorehandler->delete_user_pending_restores($userid);
+
+                $filestorage = get_file_storage();
+                $backupfiles = $filestorage->get_area_files(
+                    $context->id,
+                    'block_sharing_cart',
+                    'backup',
+                    false,
+                    'id ASC',
+                    false
+                );
+                $backuphandler = \block_sharing_cart\app\factory::make()->backup()->handler();
+                foreach ($backupfiles as $backupfile) {
+                    $backuphandler->invalidate_cached_section_custom_names($backupfile);
+                }
+                $filestorage->delete_area_files($context->id, 'block_sharing_cart', 'backup');
+                $DB->delete_records('block_sharing_cart_items', ['user_id' => $userid]);
+                $restore->outcomes()->delete_for_user($userid);
+            } finally {
+                $lifecyclelock->release();
+            }
+        } finally {
+            $queuelock->release();
+        }
     }
 
     /**
@@ -225,10 +251,12 @@ class provider implements
             return;
         }
 
+        $restore = \block_sharing_cart\app\factory::make()->restore();
         if (
             !$DB->record_exists('block_sharing_cart_items', ['user_id' => $context->instanceid]) &&
             get_file_storage()->is_area_empty($context->id, 'block_sharing_cart', 'backup') &&
-            !\block_sharing_cart\app\factory::make()->restore()->outcomes()->has_user_outcomes((int)$context->instanceid)
+            !$restore->outcomes()->has_user_outcomes((int)$context->instanceid) &&
+            !$restore->handler()->has_user_pending_restores((int)$context->instanceid)
         ) {
             return;
         }

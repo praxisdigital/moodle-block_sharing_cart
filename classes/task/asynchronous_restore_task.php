@@ -71,9 +71,6 @@ class asynchronous_restore_task extends \core\task\adhoc_task
      */
     public function execute(): void {
         $factory = $this->factory();
-        $db = $factory->moodle()->db();
-        $started = time();
-
         $customdata = $this->get_custom_data();
         $courseid = (int)($customdata->courseid ?? 0);
         $userid = (int)$this->get_userid();
@@ -83,6 +80,43 @@ class asynchronous_restore_task extends \core\task\adhoc_task
             return;
         }
 
+        $restorehandler = $factory->restore()->handler();
+        // Wait at least as long as core's maximum restore-plan execution time for another restore owned by this user.
+        $lock = $restorehandler->acquire_user_lifecycle_lock($userid, 3600);
+        if (!$lock) {
+            throw new \moodle_exception('locktimeout');
+        }
+
+        try {
+            // Privacy erasure may have removed a queued row after Moodle loaded this task object.
+            if (!$restorehandler->is_pending_restore((int)$this->get_id(), $userid)) {
+                mtrace('Sharing cart restore task was cancelled before execution.');
+                return;
+            }
+
+            $this->execute_with_lifecycle_lock($factory, $customdata, $courseid, $userid);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * Run the restore while holding the user's lifecycle lock.
+     *
+     * @param basefactory $factory Plugin factory.
+     * @param object $customdata Restore task data.
+     * @param int $courseid Destination course ID.
+     * @param int $userid Restore task owner.
+     * @return void
+     */
+    private function execute_with_lifecycle_lock(
+        basefactory $factory,
+        object $customdata,
+        int $courseid,
+        int $userid
+    ): void {
+        $db = $factory->moodle()->db();
+        $started = time();
         $rc = null;
         $succeeded = false;
         $copystate = outcome_repository::COPY_NOT_STARTED;

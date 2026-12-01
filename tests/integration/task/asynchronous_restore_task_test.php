@@ -166,6 +166,48 @@ final class asynchronous_restore_task_test extends \advanced_testcase
     }
 
     /**
+     * Privacy erasure cancels queued restores and a stale worker cannot restore or republish its item name.
+     */
+    public function test_privacy_erasure_cancels_queued_restore_and_stale_worker(): void {
+        global $DB, $USER;
+
+        $source = $this->create_course(1, [1 => 'Erasure source']);
+        $this->add_page($source, 1, 'Erased pending page');
+        $itemid = $this->copy_section_to_cart((int)$source->sections[1]->id);
+        $target = $this->create_course(1);
+        self::assertTrue(item_into_section::execute($itemid, (int)$target->sections[1]->id, []));
+        $tasks = array_values(\core\task\manager::get_adhoc_tasks(asynchronous_restore_task::class));
+        self::assertCount(1, $tasks);
+        $staletask = $tasks[0];
+
+        // A task snapshot must remain discoverable even if the cart entry is separately removed.
+        self::assertTrue($this->factory->item()->repository()->delete_by_id($itemid));
+        $usercontext = \core\context\user::instance((int)$USER->id);
+        $contexts = \block_sharing_cart\privacy\provider::get_contexts_for_userid((int)$USER->id);
+        self::assertEquals([$usercontext->id], $contexts->get_contextids());
+        $userlist = new \core_privacy\local\request\userlist($usercontext, 'block_sharing_cart');
+        \block_sharing_cart\privacy\provider::get_users_in_context($userlist);
+        self::assertSame([(int)$USER->id], $userlist->get_userids());
+
+        $approvedcontextlist = new \core_privacy\local\request\approved_contextlist(
+            $USER,
+            'block_sharing_cart',
+            $contexts->get_contextids()
+        );
+        \block_sharing_cart\privacy\provider::delete_data_for_user($approvedcontextlist);
+
+        self::assertEmpty(\core\task\manager::get_adhoc_tasks(asynchronous_restore_task::class));
+        self::assertSame([], $this->factory->restore()->outcomes()->get_recent((int)$USER->id, (int)$target->id));
+
+        // Simulate a worker which loaded the serialized task before privacy erasure removed its queue row.
+        $staletask->execute();
+
+        self::assertFalse($DB->record_exists('page', ['course' => $target->id, 'name' => 'Erased pending page']));
+        self::assertSame([], $this->factory->restore()->outcomes()->get_recent((int)$USER->id, (int)$target->id));
+        self::assertEmpty(\block_sharing_cart\privacy\provider::get_contexts_for_userid((int)$USER->id)->get_contextids());
+    }
+
+    /**
      * A pre-copy abort can report FINISHED_OK on Moodle 5.3 without having executed the copy plan.
      */
     public function test_pre_copy_abort_with_finished_status_cleans_up_and_records_not_started(): void {

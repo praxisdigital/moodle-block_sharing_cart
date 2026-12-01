@@ -29,6 +29,12 @@ use block_sharing_cart\task\asynchronous_restore_task;
  */
 class handler
 {
+    /** @var string Lock factory shared by queueing and privacy erasure. */
+    private const USER_QUEUE_LOCK_FACTORY = 'block_sharing_cart_restore_queue';
+
+    /** @var string Lock factory shared by restore workers and privacy erasure. */
+    private const USER_LIFECYCLE_LOCK_FACTORY = 'block_sharing_cart_restore_lifecycle';
+
     /** @var basefactory $basefactory */
     private basefactory $basefactory;
 
@@ -39,6 +45,98 @@ class handler
      */
     public function __construct(basefactory $basefactory) {
         $this->basefactory = $basefactory;
+    }
+
+    /**
+     * Acquire the per-user restore lifecycle lock.
+     *
+     * @param int $userid Owner of the Sharing Cart items and restore tasks.
+     * @param int $timeout Maximum time to wait for the lock, in seconds.
+     * @return \core\lock\lock|null Acquired lock, or null if unavailable.
+     */
+    public function acquire_user_lifecycle_lock(int $userid, int $timeout = 30): ?\core\lock\lock {
+        return \core\lock\lock_config::get_lock_factory(self::USER_LIFECYCLE_LOCK_FACTORY)->get_lock(
+            'user_' . $userid,
+            $timeout
+        );
+    }
+
+    /**
+     * Acquire the short-lived per-user queue lock.
+     *
+     * Queueing uses a separate lock so new restores can be queued while another restore is running. Privacy erasure
+     * holds this lock while it waits for the execution lock, preventing a new task from being added during erasure.
+     *
+     * @param int $userid Owner of the Sharing Cart items and restore tasks.
+     * @param int $timeout Maximum time to wait for the lock, in seconds.
+     * @return \core\lock\lock|null Acquired lock, or null if unavailable.
+     */
+    public function acquire_user_queue_lock(int $userid, int $timeout = 30): ?\core\lock\lock {
+        return \core\lock\lock_config::get_lock_factory(self::USER_QUEUE_LOCK_FACTORY)->get_lock(
+            'user_' . $userid,
+            $timeout
+        );
+    }
+
+    /**
+     * Whether the user has any queued or running Sharing Cart restore tasks.
+     *
+     * @param int $userid Owner of the restore tasks.
+     * @return bool Whether a restore task exists for this user.
+     */
+    public function has_user_pending_restores(int $userid): bool {
+        return $this->basefactory->moodle()->db()->record_exists(
+            'task_adhoc',
+            [
+                'classname' => \core\task\manager::get_canonical_class_name(asynchronous_restore_task::class),
+                'userid' => $userid,
+            ]
+        );
+    }
+
+    /**
+     * Cancel the user's queued or running restore task rows while holding their lifecycle lock.
+     *
+     * A worker that already holds an in-memory copy of a task must still check that its row exists before restoring.
+     *
+     * @param int $userid Owner whose restore tasks should be cancelled.
+     * @return void
+     */
+    public function delete_user_pending_restores(int $userid): void {
+        $tasks = $this->basefactory->moodle()->db()->get_records(
+            'task_adhoc',
+            [
+                'classname' => \core\task\manager::get_canonical_class_name(asynchronous_restore_task::class),
+                'userid' => $userid,
+            ],
+            '',
+            'id'
+        );
+        foreach ($tasks as $task) {
+            \core\task\manager::delete_adhoc_task((int)$task->id);
+        }
+    }
+
+    /**
+     * Whether the queued task row still exists for its owner.
+     *
+     * @param int $taskid
+     * @param int $userid
+     * @return bool
+     */
+    public function is_pending_restore(int $taskid, int $userid): bool {
+        if ($taskid <= 0) {
+            return false;
+        }
+
+        return $this->basefactory->moodle()->db()->record_exists(
+            'task_adhoc',
+            [
+                'id' => $taskid,
+                'classname' => \core\task\manager::get_canonical_class_name(asynchronous_restore_task::class),
+                'userid' => $userid,
+            ]
+        );
     }
 
     /**
@@ -107,7 +205,7 @@ class handler
             return null;
         }
 
-        return $this->queue_async_restore($item, $courseid, (int)$USER->id, $settings);
+        return $this->queue_async_restore($item, $courseid, (int)$USER->id, $settings, (int)$backupfile->get_id());
     }
 
     /**
@@ -207,22 +305,49 @@ class handler
      * @param int $courseid
      * @param int $userid
      * @param array $settings
+     * @param int $backupfileid Archive validated before queueing
      * @return asynchronous_restore_task
      */
     private function queue_async_restore(
         entity $item,
         int $courseid,
         int $userid,
-        array $settings = []
+        array $settings,
+        int $backupfileid
     ): asynchronous_restore_task {
-        $asynctask = new asynchronous_restore_task();
-        $asynctask->set_custom_data([
-            'item' => $item->to_array(),
-            'courseid' => $courseid,
-            'backup_settings' => $settings,
-        ]);
-        $asynctask->set_userid($userid);
-        \core\task\manager::queue_adhoc_task($asynctask);
+        $lock = $this->acquire_user_queue_lock($userid);
+        if (!$lock) {
+            throw new \moodle_exception('locktimeout');
+        }
+
+        try {
+            // The request may have waited while privacy erasure removed this item and its archive.
+            $repository = $this->basefactory->item()->repository();
+            $currentitem = $repository->get_by_id($item->get_id());
+            if (!$currentitem || $currentitem->get_user_id() !== $userid) {
+                throw new \moodle_exception('invalidrecord', 'error');
+            }
+            $currentbackupfile = $repository->get_stored_file_by_item($currentitem);
+            if (!$currentbackupfile || (int)$currentbackupfile->get_id() !== $backupfileid) {
+                throw new \moodle_exception('invalidrecord', 'error');
+            }
+            $this->basefactory->restore()->selection()->validate_for_queue($currentitem, $settings, $currentbackupfile);
+
+            $asynctask = new asynchronous_restore_task();
+            $asynctask->set_custom_data([
+                'item' => $currentitem->to_array(),
+                'courseid' => $courseid,
+                'backup_settings' => $settings,
+            ]);
+            $asynctask->set_userid($userid);
+            $taskid = \core\task\manager::queue_adhoc_task($asynctask);
+            if (!$taskid) {
+                throw new \moodle_exception('error', 'error');
+            }
+            $asynctask->set_id((int)$taskid);
+        } finally {
+            $lock->release();
+        }
 
         return $asynctask;
     }
