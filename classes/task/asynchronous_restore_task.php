@@ -289,15 +289,17 @@ class asynchronous_restore_task extends \core\task\adhoc_task
             if ($copystate === outcome_repository::COPY_COMPLETED && $this->createdsectionid !== null) {
                 $destination['to_section_id'] = $this->createdsectionid;
             }
-            if (!$restore->outcomes()->save_if_pending_restore(
-                $userid,
-                $courseid,
-                $taskid,
-                $succeeded,
-                $name,
-                $destination,
-                $copystate
-            )) {
+            if (
+                !$restore->outcomes()->save_if_pending_restore(
+                    $userid,
+                    $courseid,
+                    $taskid,
+                    $succeeded,
+                    $name,
+                    $destination,
+                    $copystate
+                )
+            ) {
                 mtrace(
                     'Sharing Cart restore outcome was not recorded for task ' . $taskid .
                         ' (task was cancelled or unavailable).'

@@ -78,6 +78,7 @@ final class asynchronous_backup_task_test extends \advanced_testcase
      * create_task
      *
      * @param asynchronous_backup_task $task
+     * @param callable|null $beforefinalize Run immediately before backup finalization.
      * @return asynchronous_backup_task
      */
     private function create_task(asynchronous_backup_task $task, ?callable $beforefinalize = null): asynchronous_backup_task {

@@ -159,6 +159,7 @@ final class outcome_repository {
      * Erase all outcomes for the user without affecting other users.
      *
      * @param int $userid Task owner
+     * @param callable|null $beforedelete Callback run while holding the user lock, before cache deletion.
      */
     public function delete_for_user(int $userid, ?callable $beforedelete = null): void {
         $key = $this->key($userid);

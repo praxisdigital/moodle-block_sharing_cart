@@ -85,6 +85,14 @@ $string['original_course'] = 'Original course:';
 $string['pluginname'] = 'Sharing Cart';
 $string['privacy:metadata:core_files'] = 'Sharing Cart stores backup archives in the cart owner’s user context.' .
     ' Archives are not included in privacy exports because they may contain data about other users.';
+$string['privacy:metadata:pending_restores:customdata'] = 'The task payload contains a snapshot of the cart item and' .
+    ' restore settings.' .
+    ' The export includes only the task ID, destination course ID, item ID, name, type, and scheduled time.';
+$string['privacy:metadata:pending_restores:scheduled_time'] = 'When Moodle is scheduled to run the restore.';
+$string['privacy:metadata:pending_restores:summary'] = 'Pending Sharing Cart restores are stored as asynchronous Moodle tasks.' .
+    ' Their identifying metadata is included in the export, but the raw task payload is not.';
+$string['privacy:metadata:pending_restores:task_id'] = 'The Moodle asynchronous task ID.';
+$string['privacy:metadata:pending_restores:user_id'] = 'The ID of the user who requested the restore.';
 $string['privacy:metadata:restore_outcomes:copy_state'] = 'How far Moodle progressed when copying the item.';
 $string['privacy:metadata:restore_outcomes:course_id'] = 'The destination course ID.';
 $string['privacy:metadata:restore_outcomes:name'] = 'The item name shown for a failed copy.';
@@ -95,14 +103,6 @@ $string['privacy:metadata:restore_outcomes:summary'] = 'Recent copy outcomes are
 $string['privacy:metadata:restore_outcomes:task_id'] = 'The Moodle asynchronous task ID.';
 $string['privacy:metadata:restore_outcomes:time'] = 'When the copy outcome was recorded.';
 $string['privacy:metadata:restore_outcomes:to_section_id'] = 'The destination section ID.';
-$string['privacy:metadata:pending_restores:customdata'] = 'The task payload contains a snapshot of the cart item and' .
-    ' restore settings.' .
-    ' The export includes only the task ID, destination course ID, item ID, name, type, and scheduled time.';
-$string['privacy:metadata:pending_restores:scheduled_time'] = 'When Moodle is scheduled to run the restore.';
-$string['privacy:metadata:pending_restores:summary'] = 'Pending Sharing Cart restores are stored as asynchronous Moodle tasks.' .
-    ' Their identifying metadata is included in the export, but the raw task payload is not.';
-$string['privacy:metadata:pending_restores:task_id'] = 'The Moodle asynchronous task ID.';
-$string['privacy:metadata:pending_restores:user_id'] = 'The ID of the user who requested the restore.';
 $string['privacy:metadata:sharing_cart_items:file_id'] = 'The file ID of the backup';
 $string['privacy:metadata:sharing_cart_items:name'] = 'The name of the item';
 $string['privacy:metadata:sharing_cart_items:old_instance_id'] = 'The old instance ID of the item';
