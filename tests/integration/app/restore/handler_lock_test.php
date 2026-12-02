@@ -28,7 +28,9 @@ use block_sharing_cart\app\restore\handler;
  */
 #[\PHPUnit\Framework\Attributes\CoversClass(handler::class)]
 final class handler_lock_test extends \advanced_testcase {
-    /** All three wrappers must translate Moodle's false timeout result to null. */
+    /**
+     * All three wrappers must translate Moodle's false timeout result to null.
+     */
     public function test_contended_user_locks_return_null(): void {
         global $CFG;
         $this->resetAfterTest();
@@ -37,11 +39,12 @@ final class handler_lock_test extends \advanced_testcase {
         $handler = factory::make()->restore()->handler();
         $userid = 424242;
         try {
-            foreach ([
+            $methods = [
                 'acquire_user_lifecycle_lock',
                 'acquire_user_backup_finalization_lock',
                 'acquire_user_queue_lock',
-            ] as $method) {
+            ];
+            foreach ($methods as $method) {
                 $lock = $handler->$method($userid, 0);
                 self::assertInstanceOf(\core\lock\lock::class, $lock, $method);
                 try {
