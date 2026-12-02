@@ -344,38 +344,34 @@ class repository extends \block_sharing_cart\app\repository
      * @param entity $rootitem
      * @param \stored_file $file
      * @param array $sectiontree descendant sections captured at backup time; empty for formats that do not nest
+     * @param array $backupdata Archive metadata prepared before acquiring the finalization lock.
      * @return void
      */
     public function update_sharing_cart_item_with_backup_file(
         entity $rootitem,
         \stored_file $file,
-        array $sectiontree = []
+        array $sectiontree,
+        array $backupdata
     ): void {
+        // Keep the root unavailable while replacing its child tree, even if it was previously ready.
+        $rootitem->set_status(entity::STATUS_AWAITING_BACKUP);
+        $this->update($rootitem);
+
         foreach ($this->get_by_parent_item_id($rootitem->get_id()) as $childitem) {
             $this->delete_by_id($childitem->get_id());
         }
 
-        $rootitem->set_status(entity::STATUS_BACKEDUP);
         $rootitem->set_file_id($file->get_id());
-        $rootitem->set_timemodified(time());
-
-        $courseinfo = $this->basefactory->backup()->handler()->get_backup_course_info($file);
+        $courseinfo = $backupdata['course_info'];
         $rootitem->set_original_course_fullname($courseinfo['fullname'] ?? null);
-
         $this->update($rootitem);
 
-        $sections = $this->basefactory->backup()->handler()->get_backup_item_tree($file, $sectiontree);
-
-        if ($rootitem->is_section()) {
-            try {
-                $this->basefactory->backup()->handler()->cache_section_custom_names($file, array_keys($sections));
-            } catch (\Exception $e) {
-                // Placement hints are optional; keep the usable backup and build its item tree.
-                mtrace('Could not cache Sharing Cart section titles: ' . $e->getMessage());
-            }
-        }
+        $sections = $backupdata['sections'];
 
         if (isset($sections['lone_activity'])) {
+            $rootitem->set_status(entity::STATUS_BACKEDUP);
+            $rootitem->set_timemodified(time());
+            $this->update($rootitem);
             return;
         }
         if (empty($sections)) {
@@ -384,10 +380,26 @@ class repository extends \block_sharing_cart\app\repository
 
         if ($rootitem->is_subsection()) {
             $this->insert_activities($sections[array_key_first($sections)]->activities, $rootitem);
-            return;
+        } else {
+            $this->insert_section_tree($sections, $rootitem, $sectiontree);
         }
 
-        $this->insert_section_tree($sections, $rootitem, $sectiontree);
+        if ($backupdata['section_names'] !== null) {
+            try {
+                $this->basefactory->backup()->handler()->cache_section_custom_names_by_hash(
+                    $file->get_contenthash(),
+                    $backupdata['section_names']
+                );
+            } catch (\Exception $e) {
+                // Placement hints are optional; keep the usable backup and build its item tree.
+                mtrace('Could not cache Sharing Cart section titles: ' . $e->getMessage());
+            }
+        }
+
+        // Publish readiness last so restore dialogs never expose a partial child tree.
+        $rootitem->set_status(entity::STATUS_BACKEDUP);
+        $rootitem->set_timemodified(time());
+        $this->update($rootitem);
     }
 
     /**

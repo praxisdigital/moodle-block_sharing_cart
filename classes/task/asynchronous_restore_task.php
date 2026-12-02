@@ -116,6 +116,7 @@ class asynchronous_restore_task extends \core\task\adhoc_task
         int $userid
     ): void {
         $db = $factory->moodle()->db();
+        $restorehandler = $factory->restore()->handler();
         $started = time();
         $rc = null;
         $succeeded = false;
@@ -168,6 +169,13 @@ class asynchronous_restore_task extends \core\task\adhoc_task
             // That is set for asynchronous execution.
             if ($status == \backup::STATUS_AWAITING && $execution == \backup::EXECUTION_DELAYED) {
                 $this->before_restore_finished_hook($rc, $backupfile);
+
+                // Erasure can cancel the queue row while the preflight hook is preparing the destination.
+                if (!$restorehandler->is_pending_restore((int)$this->get_id(), $userid)) {
+                    mtrace('Sharing cart restore task was cancelled during preflight.');
+                    $this->cleanup_cancelled_preflight($rc, $courseid);
+                    return;
+                }
 
                 // Core can persist content even if the plan or a later format hook throws.
                 $copystate = outcome_repository::COPY_UNCERTAIN;
@@ -241,6 +249,23 @@ class asynchronous_restore_task extends \core\task\adhoc_task
                 $this->record_outcome($userid, $courseid, $succeeded, $copystate);
             }
         }
+    }
+
+    /**
+     * Undo preflight-only changes when privacy erasure cancels a restore before execute_plan().
+     *
+     * @param \restore_controller $controller Prepared restore controller.
+     * @param int $courseid Destination course ID.
+     * @return void
+     */
+    private function cleanup_cancelled_preflight(\restore_controller $controller, int $courseid): void {
+        $this->delete_created_section_if_empty($courseid);
+        if ($this->sectionblankingstarted) {
+            $this->rollback_replaced_section_details($controller);
+        } else {
+            $this->discard_replaced_section_details($controller);
+        }
+        $this->mark_controller_failed($controller, outcome_repository::COPY_NOT_STARTED);
     }
 
     /**

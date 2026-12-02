@@ -208,34 +208,40 @@ final class asynchronous_restore_task_test extends \advanced_testcase
     }
 
     /**
-     * Privacy erasure does not wait on a running restore and that worker cannot publish an outcome afterward.
+     * Cancellation in the pre-restore hook is honored before Moodle starts copying and removes prepared sections.
      */
-    public function test_privacy_erasure_during_active_restore_suppresses_outcome(): void {
+    public function test_privacy_erasure_during_restore_preflight_cancels_before_copy(): void {
         global $DB, $USER;
 
         $source = $this->create_course(1, [1 => 'Contended erasure source']);
         $this->add_page($source, 1, 'Contended erased page');
         $itemid = $this->copy_section_to_cart((int)$source->sections[1]->id);
-        $target = $this->create_course(1);
-        self::assertTrue(item_into_section::execute($itemid, (int)$target->sections[1]->id, []));
+        $target = $this->create_course(1, [1 => 'Restore anchor']);
+        $sectioncount = $DB->count_records('course_sections', ['course' => $target->id]);
+        self::assertTrue(item_into_section::execute(
+            $itemid,
+            (int)$target->sections[1]->id,
+            [],
+            asnewsection: true
+        ));
         $tasks = array_values(\core\task\manager::get_adhoc_tasks(asynchronous_restore_task::class));
         self::assertCount(1, $tasks);
         $taskid = (int)$tasks[0]->get_id();
         $usercontext = \core\context\user::instance((int)$USER->id);
-        $erasurecompletedwhilerestoreheldlock = false;
+        $erasurecompletedduringpreflight = false;
 
         \core\di::get(\core\hook\manager::class)->phpunit_redirect_hook(
-            after_sections_restored::class,
-            static function () use ($usercontext, &$erasurecompletedwhilerestoreheldlock): void {
-                // This hook runs inside execute() while the restore lifecycle lock is still held.
+            before_sections_restored::class,
+            static function () use ($usercontext, &$erasurecompletedduringpreflight): void {
+                // This hook runs during preflight, after creating the temporary drop-target section.
                 \block_sharing_cart\privacy\provider::delete_data_for_all_users_in_context($usercontext);
-                $erasurecompletedwhilerestoreheldlock = true;
+                $erasurecompletedduringpreflight = true;
             }
         );
 
         $this->runAdhocTasks(asynchronous_restore_task::class);
 
-        self::assertTrue($erasurecompletedwhilerestoreheldlock);
+        self::assertTrue($erasurecompletedduringpreflight);
         self::assertFalse($DB->record_exists('block_sharing_cart_items', ['id' => $itemid]));
         self::assertEmpty(get_file_storage()->get_area_files(
             $usercontext->id,
@@ -244,6 +250,8 @@ final class asynchronous_restore_task_test extends \advanced_testcase
         ));
         self::assertSame([], $this->factory->restore()->outcomes()->get_recent((int)$USER->id, (int)$target->id));
         self::assertFalse($DB->record_exists('task_adhoc', ['id' => $taskid]));
+        self::assertSame($sectioncount, $DB->count_records('course_sections', ['course' => $target->id]));
+        self::assertFalse($DB->record_exists('page', ['course' => $target->id, 'name' => 'Contended erased page']));
     }
 
     /**

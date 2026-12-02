@@ -275,6 +275,23 @@ class handler
         if (!$sectionids) {
             return;
         }
+
+        $names = $this->get_section_custom_names($file, $sectionids);
+        $this->cache_section_custom_names_by_hash($file->get_contenthash(), $names);
+    }
+
+    /**
+     * Read custom section titles from the archive without publishing them to the application cache.
+     *
+     * @param \stored_file $file
+     * @param int[] $sectionids Original section IDs.
+     * @return array<int, string> Custom titles keyed by original section ID.
+     */
+    public function get_section_custom_names(\stored_file $file, array $sectionids): array {
+        if (!$sectionids) {
+            return [];
+        }
+
         $paths = [];
         foreach (array_unique(array_map('intval', $sectionids)) as $sectionid) {
             $paths[$sectionid] = 'sections/section_' . $sectionid . '/section.xml';
@@ -297,10 +314,21 @@ class handler
                 // Moodle's backup XML transformer encodes database NULL with this marker.
                 $names[$sectionid] = $name === '$@NULL@$' ? '' : $name;
             }
-            \cache::make('block_sharing_cart', 'section_names')->set($file->get_contenthash(), $names);
+            return $names;
         } finally {
             remove_dir($tempdir);
         }
+    }
+
+    /**
+     * Publish titles prepared earlier, once the owning cart item has been revalidated under its finalization lock.
+     *
+     * @param string $contenthash Archive content hash.
+     * @param array<int, string> $names Custom titles keyed by original section ID.
+     * @return void
+     */
+    public function cache_section_custom_names_by_hash(string $contenthash, array $names): void {
+        \cache::make('block_sharing_cart', 'section_names')->set($contenthash, $names);
     }
 
     /**
@@ -315,6 +343,30 @@ class handler
         return [
             'id' => $info->original_course_id,
             'fullname' => $info->original_course_fullname,
+        ];
+    }
+
+    /**
+     * Prepare archive-derived data before acquiring the per-user backup finalization lock.
+     *
+     * @param \stored_file $file Completed temporary backup archive.
+     * @param array $sectiontree Descendant sections captured at backup time.
+     * @param bool $issection Whether custom section titles should be cached.
+     * @return array{course_info: array, sections: array, section_names: array|null} Prepared archive metadata.
+     */
+    public function prepare_backup_item_data(\stored_file $file, array $sectiontree, bool $issection): array {
+        $courseinfo = $this->get_backup_course_info($file);
+        $sections = $this->get_backup_item_tree($file, $sectiontree);
+
+        $sectionnames = null;
+        if ($issection && !empty($sections)) {
+            $sectionnames = $this->get_section_custom_names($file, array_keys($sections));
+        }
+
+        return [
+            'course_info' => $courseinfo,
+            'sections' => $sections,
+            'section_names' => $sectionnames,
         ];
     }
 

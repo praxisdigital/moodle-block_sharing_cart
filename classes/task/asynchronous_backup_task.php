@@ -53,6 +53,22 @@ class asynchronous_backup_task extends \core\task\adhoc_task {
     }
 
     /**
+     * Prepare archive-derived data before taking the per-user backup finalization lock.
+     *
+     * @param \stored_file $file Completed temporary backup archive.
+     * @param entity $item Current root cart item.
+     * @param array $sectiontree Descendant sections captured at backup time.
+     * @return array{course_info: array, sections: array, section_names: array|null} Prepared archive metadata.
+     */
+    protected function prepare_backup_item_data(\stored_file $file, entity $item, array $sectiontree): array {
+        return $this->factory()->backup()->handler()->prepare_backup_item_data(
+            $file,
+            $sectiontree,
+            $item->is_section()
+        );
+    }
+
+    /**
      * db
      *
      * @return \moodle_database
@@ -296,6 +312,21 @@ class asynchronous_backup_task extends \core\task\adhoc_task {
                 throw new \Exception("No backup file found in results");
             }
 
+            $repository = $this->factory()->item()->repository();
+            $rootitem = $repository->get_by_id($itemid);
+            if (!$rootitem || $rootitem->get_user_id() !== $userid) {
+                $this->output('Cart item was erased before archive preparation; discarding the backup.');
+                $file->delete();
+                return;
+            }
+
+            $sectiontree = array_map(
+                static fn(object|array $node): array => (array)$node,
+                (array)($customdata->backup_settings->section_tree ?? [])
+            );
+            // These operations stream the archive; keep them outside the lock that privacy erasure needs.
+            $backupdata = $this->prepare_backup_item_data($file, $rootitem, $sectiontree);
+
             $restorehandler = $this->factory()->restore()->handler();
             $lock = $restorehandler->acquire_user_backup_finalization_lock($userid);
             if (!$lock) {
@@ -305,7 +336,6 @@ class asynchronous_backup_task extends \core\task\adhoc_task {
 
             try {
                 // Erasure may have removed the item while this backup was running; never recreate its archive.
-                $repository = $this->factory()->item()->repository();
                 $rootitem = $repository->get_by_id($itemid);
                 if (!$rootitem || $rootitem->get_user_id() !== $userid) {
                     $this->output('Cart item was erased before archive finalization; discarding the backup.');
@@ -320,14 +350,11 @@ class asynchronous_backup_task extends \core\task\adhoc_task {
                 $file->delete();
 
                 $this->output('Updating items in sharing cart using contents of backup file...');
-                $sectiontree = array_map(
-                    static fn(object|array $node): array => (array)$node,
-                    (array)($customdata->backup_settings->section_tree ?? [])
-                );
                 $repository->update_sharing_cart_item_with_backup_file(
                     $rootitem,
                     $sharingcartfile,
-                    $sectiontree
+                    $sectiontree,
+                    $backupdata
                 );
             } finally {
                 $lock->release();

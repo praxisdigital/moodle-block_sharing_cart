@@ -423,9 +423,9 @@ final class asynchronous_backup_task_test extends \advanced_testcase
     }
 
     /**
-     * A backup completed before erasure must not recreate its archive during finalization.
+     * Erasure can complete after archive preparation and before final publication without an archive being recreated.
      */
-    public function test_erasure_before_backup_finalization_discards_temporary_archive(): void {
+    public function test_erasure_during_backup_finalization_discards_prepared_archive(): void {
         global $DB, $USER;
         self::setAdminUser();
 
@@ -449,23 +449,87 @@ final class asynchronous_backup_task_test extends \advanced_testcase
             $item,
             ['users' => false, 'anonymize' => false]
         );
-        $task = $this->create_task(
-            $backup['task'],
-            function () use ($item): void {
-                self::assertTrue($this->factory->item()->repository()->delete_by_id($item->get_id()));
+        $usercontext = \core\context\user::instance((int)$USER->id);
+        $erasurecompletedbeforepublication = false;
+        $task = new class ($this->factory, function () use ($usercontext, &$erasurecompletedbeforepublication): void {
+            \block_sharing_cart\privacy\provider::delete_data_for_all_users_in_context($usercontext);
+            $erasurecompletedbeforepublication = true;
+        }) extends asynchronous_backup_task {
+            /** @var factory Test factory. */
+            private factory $testfactory;
+            /** @var \Closure Callback run after archive metadata preparation, before lock acquisition. */
+            private \Closure $afterprepare;
+
+            /**
+             * Constructor.
+             *
+             * @param factory $testfactory
+             * @param callable $afterprepare
+             */
+            public function __construct(factory $testfactory, callable $afterprepare) {
+                $this->testfactory = $testfactory;
+                $this->afterprepare = \Closure::fromCallable($afterprepare);
+                $this->output = false;
             }
-        );
+
+            /**
+             * Return the test factory.
+             *
+             * @return factory
+             */
+            protected function factory(): factory {
+                return $this->testfactory;
+            }
+
+            /**
+             * Prepare metadata, then run erasure before the finalization lock is acquired.
+             *
+             * @param \stored_file $file
+             * @param entity $item
+             * @param array $sectiontree
+             * @return array
+             */
+            protected function prepare_backup_item_data(\stored_file $file, entity $item, array $sectiontree): array {
+                $backupdata = parent::prepare_backup_item_data($file, $item, $sectiontree);
+                ($this->afterprepare)();
+                return $backupdata;
+            }
+
+            /**
+             * Run the pre-backup hook for the test controller.
+             *
+             * @param \backup_controller $controller
+             * @return void
+             */
+            public function prepare(\backup_controller $controller): void {
+                $this->before_backup_started_hook($controller);
+            }
+
+            /**
+             * Run the finalization hook for the completed test backup.
+             *
+             * @param \backup_controller $controller
+             * @return void
+             */
+            public function finalize(\backup_controller $controller): void {
+                $this->after_backup_finished_hook($controller);
+            }
+        };
+        $task->set_custom_data($backup['task']->get_custom_data());
+        $task->set_userid((int)$USER->id);
+        $task->set_id((int)$backup['task']->get_id());
 
         $controller = $backup['controller'];
-        $task->call('before_backup_started_hook', $controller);
+        $task->prepare($controller);
         \backup_controller_dbops::apply_version_and_release();
         $controller->execute_plan();
         $task->finalize($controller);
         $controller->destroy();
 
+        self::assertTrue($erasurecompletedbeforepublication);
         self::assertFalse($DB->record_exists('block_sharing_cart_items', ['id' => $item->get_id()]));
         self::assertEmpty(get_file_storage()->get_area_files(
-            \context_user::instance((int)$USER->id)->id,
+            $usercontext->id,
             'block_sharing_cart',
             'backup',
             $item->get_id(),
