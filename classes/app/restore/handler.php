@@ -61,7 +61,7 @@ class handler
         return \core\lock\lock_config::get_lock_factory(self::USER_LIFECYCLE_LOCK_FACTORY)->get_lock(
             'user_' . $userid,
             $timeout
-        );
+        ) ?: null;
     }
 
     /**
@@ -75,7 +75,7 @@ class handler
         return \core\lock\lock_config::get_lock_factory(self::USER_BACKUP_FINALIZATION_LOCK_FACTORY)->get_lock(
             'user_' . $userid,
             $timeout
-        );
+        ) ?: null;
     }
 
     /**
@@ -92,7 +92,7 @@ class handler
         return \core\lock\lock_config::get_lock_factory(self::USER_QUEUE_LOCK_FACTORY)->get_lock(
             'user_' . $userid,
             $timeout
-        );
+        ) ?: null;
     }
 
     /**

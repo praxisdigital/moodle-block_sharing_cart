@@ -52,8 +52,8 @@ export default class QueueElement {
      */
     #preventReload = false;
 
-    /** @type {boolean} A restore was accepted but no queue fetch has succeeded yet. */
-    #awaitingQueue = false;
+    /** @type {boolean} The initial load or an accepted restore needs a current successful queue fetch. */
+    #awaitingQueue = true;
 
     /**
      * @type {boolean}

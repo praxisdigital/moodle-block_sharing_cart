@@ -110,6 +110,9 @@ GPL v3
 Change Log
 ----------
 
+* 5.2, release 5
+    * Keep completed backups usable when optional section titles cannot be read.
+    * Handle lock timeouts and retry an initially unavailable restore queue.
 * 5.2, release 4 2026.11.11
     * Items can be dragged from the Sharing Cart straight to a position in the course: activities before/after
       an activity or at the end of a section. Sections can be dropped between top-level sections to create a new

@@ -537,6 +537,82 @@ final class asynchronous_backup_task_test extends \advanced_testcase
         ));
     }
 
+    /** A failure reading optional titles must not prevent a completed archive from becoming ready. */
+    public function test_title_extraction_failure_still_publishes_backup(): void {
+        global $USER;
+        self::setAdminUser();
+        $generator = self::getDataGenerator();
+        $course = $generator->create_course();
+        $section = $this->create_section($course->id, ['name' => 'Section with a title']);
+        $generator->create_module('page', ['course' => $course->id, 'section' => $section->section]);
+        $repository = $this->factory->item()->repository();
+        $item = $repository->insert_section($section, $USER->id, null, entity::STATUS_AWAITING_BACKUP);
+        $backup = $this->factory->backup()->handler()->backup_section(
+            $section,
+            $item,
+            ['users' => false, 'anonymize' => false]
+        );
+
+        $task = new backup_publication_test_task($backup['controller'], true);
+        $task->set_custom_data($backup['task']->get_custom_data());
+        $task->set_userid((int)$USER->id);
+        $this->expectOutputRegex('/Could not read Sharing Cart section titles: Simulated section title extraction failure/');
+        $task->execute();
+
+        self::assertTrue($task->titleextractionattempted);
+        self::assertNull($task->sectionnames);
+        $readyitem = $repository->get_by_id($item->get_id());
+        self::assertSame(entity::STATUS_BACKEDUP, $readyitem->get_status());
+        $file = $repository->get_stored_file_by_item($readyitem);
+        self::assertNotNull($file);
+        self::assertFalse(get_file_storage()->get_file_by_id($task->stagingfileid));
+        self::assertNull($this->factory->backup()->handler()->get_section_custom_name($file, (int)$section->id));
+        self::assertCount(1, $repository->get_by_parent_item_id($item->get_id()));
+    }
+
+    /** Contention at finalization removes the temporary archive and leaves no ready cart item. */
+    public function test_finalization_lock_timeout_discards_staging_archive(): void {
+        global $CFG, $USER;
+        self::setAdminUser();
+        $generator = self::getDataGenerator();
+        $course = $generator->create_course();
+        $section = $this->create_section($course->id, ['name' => 'Locked backup']);
+        $generator->create_module('page', ['course' => $course->id, 'section' => $section->section]);
+        $repository = $this->factory->item()->repository();
+        $item = $repository->insert_section($section, $USER->id, null, entity::STATUS_AWAITING_BACKUP);
+        $backup = $this->factory->backup()->handler()->backup_section(
+            $section,
+            $item,
+            ['users' => false, 'anonymize' => false]
+        );
+
+        $lockfactory = new \core\lock\file_lock_factory('block_sharing_cart_backup_finalization');
+        $lock = $lockfactory->get_lock('user_' . $USER->id, 0);
+        self::assertInstanceOf(\core\lock\lock::class, $lock);
+        $oldlockfactory = $CFG->lock_factory ?? null;
+        $CFG->lock_factory = backup_contention_lock_factory::class;
+        try {
+            $task = new backup_publication_test_task($backup['controller'], false);
+            $task->set_custom_data($backup['task']->get_custom_data());
+            $task->set_userid((int)$USER->id);
+            $task->execute();
+        } finally {
+            $lock->release();
+            $backup['controller']->destroy();
+            if ($oldlockfactory === null) {
+                unset($CFG->lock_factory);
+            } else {
+                $CFG->lock_factory = $oldlockfactory;
+            }
+        }
+
+        self::assertGreaterThan(0, $task->stagingfileid);
+        self::assertFalse(get_file_storage()->get_file_by_id($task->stagingfileid));
+        $faileditem = $repository->get_by_id($item->get_id());
+        self::assertSame(entity::STATUS_BACKUP_FAILED, $faileditem->get_status());
+        self::assertNull($repository->get_stored_file_by_item($faileditem));
+    }
+
     /**
      * test_backup_quiz_activity_expected_questionbank_setting_value_returns_true
      *
@@ -660,5 +736,93 @@ final class asynchronous_backup_task_test extends \advanced_testcase
             (bool)$setting->get_value(),
             'Expected questionbank setting to be false when no quiz is present in the course module backup'
         );
+    }
+}
+
+/**
+ * Test task using a real controller, with an injectable optional title extraction failure.
+ *
+ * @package block_sharing_cart
+ * @copyright moxis
+ * @license https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ */
+class backup_publication_test_task extends asynchronous_backup_task {
+    /** @var int Temporary archive file ID. */
+    public int $stagingfileid = 0;
+    /** @var bool Whether the failing extractor was called. */
+    public bool $titleextractionattempted = false;
+    /** @var array|null Prepared optional titles. */
+    public ?array $sectionnames = null;
+
+    /**
+     * @param \backup_controller $testcontroller Controller for the real backup.
+     * @param bool $failtitles Whether extraction should throw.
+     */
+    public function __construct(private \backup_controller $testcontroller, private bool $failtitles) {
+        $this->output = false;
+    }
+
+    /** @return \backup_controller|null */
+    public function get_backup_controller(): ?\backup_controller {
+        return $this->testcontroller;
+    }
+
+    /**
+     * @param \stored_file $file
+     * @param entity $item
+     * @param array $sectiontree
+     * @return array
+     */
+    protected function prepare_backup_item_data(\stored_file $file, entity $item, array $sectiontree): array {
+        $this->stagingfileid = (int)$file->get_id();
+        if ($this->failtitles) {
+            $task = $this;
+            $handler = new class ($this->factory(), $task) extends \block_sharing_cart\app\backup\handler {
+                /**
+                 * @param factory $factory
+                 * @param backup_publication_test_task $task
+                 */
+                public function __construct(factory $factory, private backup_publication_test_task $task) {
+                    parent::__construct($factory);
+                }
+
+                /**
+                 * @param \stored_file $file
+                 * @param array $sectionids
+                 * @return array
+                 */
+                public function get_section_custom_names(\stored_file $file, array $sectionids): array {
+                    $this->task->titleextractionattempted = true;
+                    throw new \Error('Simulated section title extraction failure');
+                }
+            };
+            $data = $handler->prepare_backup_item_data($file, $sectiontree, $item->is_section());
+        } else {
+            $data = parent::prepare_backup_item_data($file, $item, $sectiontree);
+        }
+        $this->sectionnames = $data['section_names'];
+        return $data;
+    }
+}
+
+/**
+ * Use a zero timeout for the contested lock so the test never waits 30 seconds.
+ *
+ * @package block_sharing_cart
+ * @copyright moxis
+ * @license https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ */
+class backup_contention_lock_factory extends \core\lock\file_lock_factory {
+    /**
+     * @param string $resource
+     * @param int $timeout
+     * @param int $maxlifetime
+     * @return \core\lock\lock|false
+     */
+    public function get_lock($resource, $timeout, $maxlifetime = 86400) {
+        if ($this->type === 'block_sharing_cart_backup_finalization') {
+            $timeout = 0;
+        }
+        return parent::get_lock($resource, $timeout, $maxlifetime);
     }
 }

@@ -360,7 +360,12 @@ class handler
 
         $sectionnames = null;
         if ($issection && !empty($sections)) {
-            $sectionnames = $this->get_section_custom_names($file, array_keys($sections));
+            try {
+                $sectionnames = $this->get_section_custom_names($file, array_keys($sections));
+            } catch (\Throwable $e) {
+                // Placement hints are optional; the backup can still be published without them.
+                mtrace('Could not read Sharing Cart section titles: ' . $e->getMessage());
+            }
         }
 
         return [

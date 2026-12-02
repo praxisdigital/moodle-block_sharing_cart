@@ -29,5 +29,5 @@ defined('MOODLE_INTERNAL') || die();
 $plugin->component = 'block_sharing_cart';
 $plugin->version = 2026111100;
 $plugin->requires = 2026042000; // Moodle 5.2.0.
-$plugin->release = '5.2, release 4';
+$plugin->release = '5.2, release 5';
 $plugin->maturity = MATURITY_STABLE;

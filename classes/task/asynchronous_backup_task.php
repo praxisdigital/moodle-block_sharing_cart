@@ -210,7 +210,11 @@ class asynchronous_backup_task extends \core\task\adhoc_task {
             $this->output("An error occurred during asynchronous backup task execution");
             $this->output($e->getMessage());
             $this->output($e->getTraceAsString());
-            $bc?->set_status(\backup::STATUS_FINISHED_ERR);
+            // A finalization error can occur after core has already completed and cleaned up the controller.
+            // Re-saving that finished controller as failed serializes its completed plan again.
+            if ($bc && $bc->get_status() !== \backup::STATUS_FINISHED_OK) {
+                $bc->set_status(\backup::STATUS_FINISHED_ERR);
+            }
 
             $this->fail_task();
         }
