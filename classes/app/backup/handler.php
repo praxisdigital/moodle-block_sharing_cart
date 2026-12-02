@@ -324,7 +324,7 @@ class handler
      * Publish titles prepared earlier, once the owning cart item has been revalidated under its finalization lock.
      *
      * @param string $contenthash Archive content hash.
-     * @param array<int, string> $names Custom titles keyed by original section ID.
+     * @param array $names Custom titles keyed by original section ID.
      * @return void
      */
     public function cache_section_custom_names_by_hash(string $contenthash, array $names): void {
