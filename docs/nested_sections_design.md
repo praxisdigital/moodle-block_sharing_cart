@@ -214,16 +214,21 @@ Core only writes the copied section's title and description into a target
 whose fields are empty, so a merge silently kept the existing text. The import
 modal now offers "Also replace the title and description of X with those of the
 copied section" whenever the target has a title or description, and the web
-service accepts `replacesectiondetails`. `section_details_replacement`
-implements it by keeping the target's title, description and description files
-in a snapshot (file area `block_sharing_cart/section_snapshot`, item id = the
-section) before format preflight, without changing the original destination details used by its safety checks.
-After preflight, it blanks them right before the plan runs so core fills them from
-the backup exactly as for a new section, files included. When the restore
-finishes the snapshot is discarded; when it fails the snapshot is put back, so a
-failed restore never leaves the section without its original text. The option
-is not shown when inserting as a new section, where the copied values are used
-anyway.
+service accepts `replacesectiondetails`. The format's `before_sections_restored`
+preflight runs first, with the replacement intent and existing destination details
+available but no rollback snapshot. If preflight rejects the restore, its changes
+are not undone by the section-details replacement mechanism.
+
+After preflight, `section_details_replacement` snapshots the target's current
+title, description and description files (file area
+`block_sharing_cart/section_snapshot`, item id = the section) immediately before
+blanking them. This captures any edits made during preflight. Core can then fill
+the empty fields from the backup as for a new section, files included. If the
+restore fails after blanking and before the copy is confirmed complete, the task
+attempts to restore those snapshotted details. Once the copy is confirmed
+complete, the snapshot is discarded rather than undoing the copied content. The
+option is not shown when inserting as a new section, where the copied values are
+used anyway.
 
 ### Insert as a new section (front page)
 
