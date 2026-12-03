@@ -580,6 +580,40 @@ final class asynchronous_backup_task_test extends \advanced_testcase
     }
 
     /**
+     * Failure to prepare required metadata removes the core staging archive and fails the cart item.
+     */
+    public function test_metadata_preparation_failure_discards_staging_archive(): void {
+        global $USER;
+        self::setAdminUser();
+        $generator = self::getDataGenerator();
+        $course = $generator->create_course();
+        $section = $this->create_section($course->id, ['name' => 'Metadata failure']);
+        $generator->create_module('page', ['course' => $course->id, 'section' => $section->section]);
+        $repository = $this->factory->item()->repository();
+        $item = $repository->insert_section($section, $USER->id, null, entity::STATUS_AWAITING_BACKUP);
+        $backup = $this->factory->backup()->handler()->backup_section(
+            $section,
+            $item,
+            ['users' => false, 'anonymize' => false]
+        );
+
+        $task = new backup_publication_test_task($backup['controller'], false, true);
+        $task->set_custom_data($backup['task']->get_custom_data());
+        $task->set_userid((int)$USER->id);
+        try {
+            $task->execute();
+        } finally {
+            $backup['controller']->destroy();
+        }
+
+        self::assertGreaterThan(0, $task->stagingfileid);
+        self::assertFalse(get_file_storage()->get_file_by_id($task->stagingfileid));
+        $faileditem = $repository->get_by_id($item->get_id());
+        self::assertSame(entity::STATUS_BACKUP_FAILED, $faileditem->get_status());
+        self::assertNull($repository->get_stored_file_by_item($faileditem));
+    }
+
+    /**
      * Contention at finalization removes the temporary archive and leaves no ready cart item.
      */
     public function test_finalization_lock_timeout_discards_staging_archive(): void {

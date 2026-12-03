@@ -299,7 +299,9 @@ class handler
         $tempdir = make_request_directory();
         try {
             $packer = get_file_packer('application/vnd.moodle.backup');
-            $packer->extract_to_pathname($file, $tempdir, array_values($paths));
+            // ZIP extraction drops the filter for stored_file inputs, so use the local archive path.
+            $filepath = get_file_storage()->get_file_system()->get_local_path_from_storedfile($file, true);
+            $packer->extract_to_pathname($filepath, $tempdir, array_values($paths));
             $names = [];
             foreach ($paths as $sectionid => $sectionpath) {
                 $xmlpath = $tempdir . '/' . $sectionpath;

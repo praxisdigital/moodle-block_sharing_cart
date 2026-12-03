@@ -289,6 +289,7 @@ class asynchronous_backup_task extends \core\task\adhoc_task {
      * @return void
      */
     protected function after_backup_finished_hook(\backup_controller $backupcontroller): void {
+        $file = null;
         try {
             $this->output('Executing after_backup_finished_hook...');
 
@@ -320,7 +321,6 @@ class asynchronous_backup_task extends \core\task\adhoc_task {
             $rootitem = $repository->get_by_id($itemid);
             if (!$rootitem || $rootitem->get_user_id() !== $userid) {
                 $this->output('Cart item was erased before archive preparation; discarding the backup.');
-                $file->delete();
                 return;
             }
 
@@ -334,7 +334,6 @@ class asynchronous_backup_task extends \core\task\adhoc_task {
             $restorehandler = $this->factory()->restore()->handler();
             $lock = $restorehandler->acquire_user_backup_finalization_lock($userid);
             if (!$lock) {
-                $file->delete();
                 throw new \moodle_exception('locktimeout');
             }
 
@@ -343,7 +342,6 @@ class asynchronous_backup_task extends \core\task\adhoc_task {
                 $rootitem = $repository->get_by_id($itemid);
                 if (!$rootitem || $rootitem->get_user_id() !== $userid) {
                     $this->output('Cart item was erased before archive finalization; discarding the backup.');
-                    $file->delete();
                     return;
                 }
 
@@ -352,6 +350,7 @@ class asynchronous_backup_task extends \core\task\adhoc_task {
 
                 $this->output('Deleting original backup file...');
                 $file->delete();
+                $file = null;
 
                 $this->output('Updating items in sharing cart using contents of backup file...');
                 $repository->update_sharing_cart_item_with_backup_file(
@@ -368,6 +367,10 @@ class asynchronous_backup_task extends \core\task\adhoc_task {
         } catch (\Exception $e) {
             $this->output("An error occurred during after_backup_finished_hook");
             throw $e;
+        } finally {
+            if ($file instanceof \stored_file) {
+                $file->delete();
+            }
         }
     }
 

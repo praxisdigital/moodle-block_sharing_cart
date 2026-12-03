@@ -26,7 +26,7 @@ defined('MOODLE_INTERNAL') || die();
 // @codeCoverageIgnoreEnd
 
 /**
- * Test task using a real controller, with an injectable optional title extraction failure.
+ * Test task using a real controller, with injectable metadata preparation failures.
  *
  * @package block_sharing_cart
  * @copyright moxis
@@ -43,16 +43,20 @@ class backup_publication_test_task extends asynchronous_backup_task {
     private \backup_controller $testcontroller;
     /** @var bool Whether extraction should throw. */
     private bool $failtitles;
+    /** @var bool Whether required metadata preparation should throw. */
+    private bool $failmetadata;
 
     /**
      * Set up the task with the test controller and extraction behavior.
      *
      * @param \backup_controller $testcontroller Controller for the real backup.
      * @param bool $failtitles Whether extraction should throw.
+     * @param bool $failmetadata Whether required metadata preparation should throw.
      */
-    public function __construct(\backup_controller $testcontroller, bool $failtitles) {
+    public function __construct(\backup_controller $testcontroller, bool $failtitles, bool $failmetadata = false) {
         $this->testcontroller = $testcontroller;
         $this->failtitles = $failtitles;
+        $this->failmetadata = $failmetadata;
         $this->output = false;
     }
 
@@ -66,7 +70,7 @@ class backup_publication_test_task extends asynchronous_backup_task {
     }
 
     /**
-     * Prepare backup metadata, optionally injecting a title extraction error.
+     * Prepare backup metadata, optionally injecting an error.
      *
      * @param \stored_file $file
      * @param entity $item
@@ -75,6 +79,9 @@ class backup_publication_test_task extends asynchronous_backup_task {
      */
     protected function prepare_backup_item_data(\stored_file $file, entity $item, array $sectiontree): array {
         $this->stagingfileid = (int)$file->get_id();
+        if ($this->failmetadata) {
+            throw new \RuntimeException('Simulated required metadata failure');
+        }
         if ($this->failtitles) {
             $task = $this;
             $handler = new class ($this->factory(), $task) extends \block_sharing_cart\app\backup\handler {
