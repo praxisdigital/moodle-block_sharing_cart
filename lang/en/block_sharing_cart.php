@@ -33,6 +33,8 @@ $string['backup_item'] = 'Copy item';
 $string['backup_settings'] = 'Copy settings';
 $string['backup_without_user_data'] = 'Copy without user data.';
 $string['bulk_delete'] = 'Bulk delete';
+$string['cachedef_restore_outcomes'] = 'Recent Sharing Cart restore results';
+$string['cachedef_section_names'] = 'Backed-up section titles';
 $string['cancel_bulk_delete'] = 'Cancel';
 $string['confirm_copy_item'] = 'Are you sure you want to copy this item?';
 $string['confirm_copy_item_form_text'] = 'Are you sure you want to copy this item?' .
@@ -40,11 +42,16 @@ $string['confirm_copy_item_form_text'] = 'Are you sure you want to copy this ite
 $string['confirm_delete_item'] = 'Are you sure you want to delete this item? All sub-items will also be deleted.';
 $string['confirm_delete_items'] = 'Are you sure you want to delete these items? All sub-items will also be deleted.';
 $string['copy'] = 'Copy';
+$string['copy_here'] = 'Copy here';
+$string['copy_into_destination'] = 'Copy into {$a}';
 $string['copy_item'] = 'Copy item';
+$string['copy_new_section'] = 'Copy as a new section in {$a}';
 $string['copy_quiz_warning'] = 'Warning! - You are about to copy a quiz into the Sharing cart.' .
     ' This could take a while, if there are a lot of questions in the course.';
 $string['copy_section'] = 'Copy section';
 $string['copy_this_course'] = 'Copy this course';
+$string['copy_to_course'] = 'Copy to course';
+$string['copy_to_sharing_cart'] = 'Copy to Sharing Cart';
 $string['copy_user_data'] = 'Do you want to include user data? (Eg. glossary/wiki/database entries)';
 $string['copying_this_item'] = 'Copying this item';
 $string['delete_item'] = 'Delete item';
@@ -76,6 +83,26 @@ $string['old_version_module_info'] = 'This item was backed up using a previous v
 $string['old_version_section_info'] = 'This section was backed up using a previous version.';
 $string['original_course'] = 'Original course:';
 $string['pluginname'] = 'Sharing Cart';
+$string['privacy:metadata:core_files'] = 'Sharing Cart stores backup archives in the cart owner’s user context.' .
+    ' Archives are not included in privacy exports because they may contain data about other users.';
+$string['privacy:metadata:pending_restores:customdata'] = 'The task payload contains a snapshot of the cart item and' .
+    ' restore settings.' .
+    ' The export includes only the task ID, destination course ID, item ID, name, type, and scheduled time.';
+$string['privacy:metadata:pending_restores:scheduled_time'] = 'When Moodle is scheduled to run the restore.';
+$string['privacy:metadata:pending_restores:summary'] = 'Pending Sharing Cart restores are stored as asynchronous Moodle tasks.' .
+    ' Their identifying metadata is included in the export, but the raw task payload is not.';
+$string['privacy:metadata:pending_restores:task_id'] = 'The Moodle asynchronous task ID.';
+$string['privacy:metadata:pending_restores:user_id'] = 'The ID of the user who requested the restore.';
+$string['privacy:metadata:restore_outcomes:copy_state'] = 'How far Moodle progressed when copying the item.';
+$string['privacy:metadata:restore_outcomes:course_id'] = 'The destination course ID.';
+$string['privacy:metadata:restore_outcomes:name'] = 'The item name shown for a failed copy.';
+$string['privacy:metadata:restore_outcomes:refresh_course'] = 'Whether the destination course should be refreshed.';
+$string['privacy:metadata:restore_outcomes:succeeded'] = 'Whether the copy completed successfully.';
+$string['privacy:metadata:restore_outcomes:summary'] = 'Recent copy outcomes are kept in a user-scoped cache for up to 24 hours,' .
+    ' with at most 50 outcomes per destination course.';
+$string['privacy:metadata:restore_outcomes:task_id'] = 'The Moodle asynchronous task ID.';
+$string['privacy:metadata:restore_outcomes:time'] = 'When the copy outcome was recorded.';
+$string['privacy:metadata:restore_outcomes:to_section_id'] = 'The destination section ID.';
 $string['privacy:metadata:sharing_cart_items:file_id'] = 'The file ID of the backup';
 $string['privacy:metadata:sharing_cart_items:name'] = 'The name of the item';
 $string['privacy:metadata:sharing_cart_items:old_instance_id'] = 'The old instance ID of the item';
@@ -92,7 +119,13 @@ $string['rename_item'] = 'Rename item';
 $string['replace_section_details'] = 'Also replace the title and description of "{$a}" with those of the copied section';
 $string['replace_section_details_help_text'] = 'If left unticked, the existing title and description are kept.' .
     ' The copied activities and subsections are added either way.';
+$string['restore_destination_unavailable'] = 'The item or destination is no longer available. Reload the page and try again.';
 $string['restore_failed'] = 'The restore failed (task id: {$a}). This message will disappear after a while.';
+$string['restore_failure_notice'] = 'Couldn’t copy “{$a}” to this course. Try again, or contact your site administrator if the problem continues.';
+$string['restore_post_copy_warning'] = '“{$a}” was copied, but some finishing steps failed. Check the destination before copying it again. Contact your site administrator if anything is missing or out of place.';
+$string['restore_refresh_failed'] = 'The course view could not be updated. Reload the page to check the destination before copying again.';
+$string['restore_selected_item_in_section'] = 'This item will be restored in {$a} because its parent section is unchecked.';
+$string['restore_uncertain_warning'] = 'The copy of “{$a}” didn’t finish. Some content may already be in the course. Check the destination before copying it again.';
 $string['restores'] = 'Copies queued';
 $string['run_now'] = 'Run now';
 $string['select_all'] = 'Select all';

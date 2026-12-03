@@ -1,0 +1,587 @@
+<?php
+// This file is part of Moodle - https://moodle.org/
+//
+// Moodle is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// Moodle is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with Moodle.  If not, see <https://www.gnu.org/licenses/>.
+
+namespace block_sharing_cart\privacy;
+
+// @codeCoverageIgnoreStart
+// phpcs:ignore moodle.Files.MoodleInternal.MoodleInternalNotNeeded
+defined('MOODLE_INTERNAL') || die();
+// @codeCoverageIgnoreEnd
+
+use block_sharing_cart\app\factory;
+use block_sharing_cart\app\item\entity;
+use block_sharing_cart\app\restore\outcome_repository;
+use core\context\user as user_context;
+use core_privacy\local\metadata\collection;
+use core_privacy\local\metadata\types\database_table;
+use core_privacy\local\metadata\types\plugintype_link;
+use core_privacy\local\metadata\types\subsystem_link;
+use core_privacy\local\request\approved_contextlist;
+use core_privacy\local\request\approved_userlist;
+use core_privacy\local\request\userlist;
+use core_privacy\local\request\writer;
+use core_privacy\tests\provider_testcase;
+use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
+
+/**
+ * Tests discovery, export and deletion of Sharing Cart personal data.
+ *
+ * @package block_sharing_cart
+ * @copyright moxis
+ * @license https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ */
+#[CoversClass(provider::class)]
+final class provider_test extends provider_testcase {
+    /** @var string Plugin component. */
+    private const COMPONENT = 'block_sharing_cart';
+
+    /** @var string Cart item table. */
+    private const TABLE = 'block_sharing_cart_items';
+
+    /** @var string User backup file area. */
+    private const FILEAREA = 'backup';
+
+    /**
+     * Prepare isolated database and file storage fixtures.
+     */
+    protected function setUp(): void {
+        parent::setUp();
+        $this->resetAfterTest();
+    }
+
+    /**
+     * The privacy metadata identifies the item's owner and declares file storage.
+     */
+    public function test_get_metadata_declares_item_owner_and_file_storage(): void {
+        $metadata = provider::get_metadata(new collection(self::COMPONENT))->get_collection();
+        $tables = array_values(array_filter(
+            $metadata,
+            static fn($type): bool => $type instanceof database_table && $type->get_name() === self::TABLE,
+        ));
+
+        self::assertCount(1, $tables);
+        self::assertArrayHasKey('user_id', $tables[0]->get_privacy_fields());
+
+        $filesubsystems = array_filter(
+            $metadata,
+            static fn($type): bool => $type instanceof subsystem_link && $type->get_name() === 'core_files',
+        );
+        self::assertCount(1, $filesubsystems);
+
+        $cachestorelinks = array_values(array_filter(
+            $metadata,
+            static fn($type): bool => $type instanceof plugintype_link && $type->get_name() === 'cachestore',
+        ));
+        self::assertCount(1, $cachestorelinks);
+        self::assertSame(
+            'privacy:metadata:restore_outcomes:summary',
+            $cachestorelinks[0]->get_summary()
+        );
+        self::assertSame([
+            'course_id',
+            'task_id',
+            'succeeded',
+            'copy_state',
+            'name',
+            'time',
+            'to_section_id',
+            'refresh_course',
+        ], array_keys($cachestorelinks[0]->get_privacy_fields()));
+
+        $tasktables = array_values(array_filter(
+            $metadata,
+            static fn($type): bool => $type instanceof database_table && $type->get_name() === 'task_adhoc',
+        ));
+        self::assertCount(1, $tasktables);
+        self::assertSame(['id', 'userid', 'customdata', 'nextruntime'], array_keys($tasktables[0]->get_privacy_fields()));
+    }
+
+    /**
+     * Either a cart row or a backup is enough, but only in the owner's context.
+     */
+    public function test_get_contexts_for_userid_requires_owned_cart_data(): void {
+        $generator = self::getDataGenerator();
+        $empty = user_context::instance($generator->create_user()->id);
+        $rowonly = user_context::instance($generator->create_user()->id);
+        $fileonly = user_context::instance($generator->create_user()->id);
+        $pendingonly = user_context::instance($generator->create_user()->id);
+        $this->create_item($rowonly->instanceid, 'Row only');
+        $this->create_backup($fileonly, 0, 'file-only.mbz');
+        $this->queue_pending_restore($pendingonly->instanceid, 0, [
+            'item' => ['id' => 41, 'name' => 'Pending only', 'type' => 'mod_page'],
+        ]);
+
+        foreach ([$empty, $rowonly, $fileonly, $pendingonly] as $context) {
+            $hasdata = $context !== $empty;
+            $contexts = provider::get_contexts_for_userid($context->instanceid);
+            self::assertEquals($hasdata ? [$context->id] : [], $contexts->get_contextids());
+
+            $users = new userlist($context, self::COMPONENT);
+            provider::get_users_in_context($users);
+            self::assertEquals($hasdata ? [$context->instanceid] : [], $users->get_userids());
+        }
+
+        $users = new userlist(\context_system::instance(), self::COMPONENT);
+        provider::get_users_in_context($users);
+        self::assertSame([], $users->get_userids());
+    }
+
+    /**
+     * An orphaned opaque backup must not be included in a privacy export.
+     */
+    public function test_export_user_data_excludes_file_without_cart_row(): void {
+        $owner = self::getDataGenerator()->create_user();
+        $context = user_context::instance($owner->id);
+        $this->create_backup($context, 0, 'unlinked.mbz');
+
+        provider::export_user_data(new approved_contextlist($owner, self::COMPONENT, [$context->id]));
+
+        $export = writer::with_context($context);
+        $path = [get_string('pluginname', self::COMPONENT), '0'];
+        self::assertFalse($export->has_any_data([$path[0]]));
+        self::assertEmpty($export->get_data($path));
+        self::assertEmpty($export->get_files($path));
+    }
+
+    /**
+     * Export retains each owned item's metadata without exporting its opaque archive.
+     */
+    public function test_export_user_data_uses_unique_paths_for_item_metadata_without_archives(): void {
+        global $DB;
+
+        $generator = self::getDataGenerator();
+        $owner = $generator->create_user();
+        $context = user_context::instance($owner->id);
+        $othercontext = user_context::instance($generator->create_user()->id);
+        $otheritem = $this->create_item($othercontext->instanceid, 'Other cart item');
+        $this->create_backup($othercontext, $otheritem, 'other.mbz');
+
+        // Use the same item name so it cannot serve as the per-item export key.
+        $firstid = $this->create_item($owner->id, 'Cart item');
+        $secondid = $this->create_item($owner->id, 'Cart item');
+        $firstfile = $this->create_backup($context, $firstid, 'first.mbz');
+        $secondfile = $this->create_backup($context, $secondid, 'second.mbz');
+        $DB->set_field(self::TABLE, 'file_id', $firstfile->get_id(), ['id' => $firstid]);
+        $DB->set_field(self::TABLE, 'file_id', $secondfile->get_id(), ['id' => $secondid]);
+
+        provider::export_user_data(new approved_contextlist($owner, self::COMPONENT, [$context->id, $othercontext->id]));
+
+        $export = writer::with_context($context);
+        $pluginname = get_string('pluginname', self::COMPONENT);
+        foreach ([$firstid => $firstfile, $secondid => $secondfile] as $itemid => $file) {
+            $path = [$pluginname, (string)$itemid];
+            $data = $export->get_data($path);
+            self::assertInstanceOf(\stdClass::class, $data);
+            self::assertEquals($owner->id, $data->user_id);
+            self::assertSame('Cart item', $data->name);
+            self::assertEquals($file->get_id(), $data->file_id);
+
+            self::assertEmpty($export->get_files($path));
+        }
+        self::assertFalse($export->has_any_data([$pluginname, (string)$otheritem]));
+        self::assertFalse(writer::with_context($othercontext)->has_any_data());
+    }
+
+    /**
+     * Recent cached outcomes remain exportable after both the cart item and destination course are gone.
+     */
+    public function test_export_user_data_includes_only_approved_users_recent_outcomes_for_deleted_course(): void {
+        global $DB;
+
+        $this->setAdminUser();
+        $generator = self::getDataGenerator();
+        $owner = $generator->create_user();
+        $other = $generator->create_user();
+        $context = user_context::instance($owner->id);
+        $othercontext = user_context::instance($other->id);
+        $course = $generator->create_course();
+        $courseid = (int)$course->id;
+        $itemid = $this->create_item((int)$owner->id, 'Deleted cart item');
+        $outcomes = factory::make()->restore()->outcomes();
+        $destination = ['to_section_id' => 0, 'refresh_course' => true];
+        self::assertTrue(
+            $outcomes->save(
+                (int)$owner->id,
+                $courseid,
+                12341,
+                false,
+                'Owned recent outcome',
+                $destination,
+                outcome_repository::COPY_NOT_STARTED
+            )
+        );
+        self::assertTrue(
+            $outcomes->save(
+                (int)$owner->id,
+                $courseid,
+                12342,
+                false,
+                'Expired outcome',
+                $destination,
+                outcome_repository::COPY_NOT_STARTED
+            )
+        );
+        self::assertTrue(
+            $outcomes->save(
+                (int)$other->id,
+                $courseid,
+                12343,
+                false,
+                'Other user outcome',
+                $destination,
+                outcome_repository::COPY_NOT_STARTED
+            )
+        );
+
+        $cache = \cache::make(self::COMPONENT, 'restore_outcomes');
+        $key = 'user_' . $owner->id;
+        $cached = $cache->get($key);
+        $cached[$courseid][12342]['time'] = time() - DAYSECS - 1;
+        self::assertTrue($cache->set($key, $cached));
+        $DB->delete_records(self::TABLE, ['id' => $itemid]);
+        self::assertTrue(delete_course($course, false));
+        self::assertFalse($DB->record_exists('course', ['id' => $courseid]));
+        self::assertSame([12341], array_keys($outcomes->get_recent((int)$owner->id, $courseid)));
+
+        provider::export_user_data(new approved_contextlist($owner, self::COMPONENT, [$othercontext->id]));
+        self::assertFalse(writer::with_context($context)->has_any_data_in_any_context());
+        provider::export_user_data(new approved_contextlist($owner, self::COMPONENT, [$context->id, $othercontext->id]));
+
+        $export = writer::with_context($context);
+        $outcomepath = [get_string('pluginname', self::COMPONENT), 'restore outcomes', (string)$courseid, '12341'];
+        $outcome = $export->get_data($outcomepath);
+        self::assertInstanceOf(\stdClass::class, $outcome);
+        self::assertSame($courseid, $outcome->course_id);
+        self::assertSame(12341, $outcome->task_id);
+        self::assertSame('Owned recent outcome', $outcome->name);
+        self::assertFalse($outcome->succeeded);
+        self::assertSame(outcome_repository::COPY_NOT_STARTED, $outcome->copy_state);
+        self::assertFalse($export->has_any_data([
+            get_string('pluginname', self::COMPONENT), 'restore outcomes', (string)$courseid, '12342',
+        ]));
+        self::assertFalse(writer::with_context($othercontext)->has_any_data());
+    }
+
+    /**
+     * Pending restore exports contain a safe summary, never serialized task custom data.
+     */
+    public function test_export_user_data_includes_safe_pending_restore_summary_only(): void {
+        $generator = self::getDataGenerator();
+        $owner = $generator->create_user();
+        $other = $generator->create_user();
+        $context = user_context::instance($owner->id);
+        $othercontext = user_context::instance($other->id);
+        $taskid = $this->queue_pending_restore((int)$owner->id, 531, [
+            'courseid' => 531,
+            'item' => [
+                'id' => 412,
+                'name' => 'Pending restore page',
+                'type' => 'mod_page',
+                'private_snapshot_field' => 'must not be exported',
+            ],
+            'backup_settings' => [
+                'course_modules_to_include' => [901, 902],
+                'secret_setting' => 'must not be exported',
+            ],
+        ]);
+        $othertaskid = $this->queue_pending_restore((int)$other->id, 532, [
+            'courseid' => 532,
+            'item' => ['id' => 413, 'name' => 'Other pending page', 'type' => 'mod_page'],
+        ]);
+
+        provider::export_user_data(new approved_contextlist($owner, self::COMPONENT, [$context->id, $othercontext->id]));
+
+        $export = writer::with_context($context);
+        $path = [get_string('pluginname', self::COMPONENT), 'pending restores', (string)$taskid];
+        $data = $export->get_data($path);
+        self::assertInstanceOf(\stdClass::class, $data);
+        self::assertSame($taskid, $data->task_id);
+        self::assertSame(531, $data->destination_course_id);
+        self::assertSame(412, $data->item_id);
+        self::assertSame('Pending restore page', $data->item_name);
+        self::assertSame('mod_page', $data->item_type);
+        self::assertIsString($data->scheduled_time);
+        self::assertObjectNotHasProperty('customdata', $data);
+        self::assertObjectNotHasProperty('backup_settings', $data);
+        self::assertObjectNotHasProperty('private_snapshot_field', $data);
+        self::assertFalse($export->has_any_data([
+            get_string('pluginname', self::COMPONENT), 'pending restores', (string)$othertaskid,
+        ]));
+        self::assertFalse(writer::with_context($othercontext)->has_any_data());
+    }
+
+    /**
+     * Export requires explicit approval of the requesting user's own context.
+     */
+    public function test_export_user_data_rejects_empty_and_unrelated_approvals(): void {
+        $generator = self::getDataGenerator();
+        $owner = $generator->create_user();
+        $context = user_context::instance($owner->id);
+        $othercontext = user_context::instance($generator->create_user()->id);
+        $itemid = $this->create_item($owner->id, 'Cart item');
+        $this->create_backup($context, $itemid, 'item.mbz');
+
+        foreach ([[], [\context_system::instance()->id, $othercontext->id]] as $approvedids) {
+            provider::export_user_data(new approved_contextlist($owner, self::COMPONENT, $approvedids));
+            self::assertFalse(writer::with_context($context)->has_any_data_in_any_context());
+        }
+    }
+
+    /**
+     * All deletion APIs remove both records and the entire owned backup area.
+     *
+     * @param string $operation Deletion API to exercise.
+     */
+    #[DataProvider('deletion_operations')]
+    public function test_deletion_removes_only_the_selected_users_cart_data(string $operation): void {
+        global $DB;
+
+        $generator = self::getDataGenerator();
+        $owner = $generator->create_user();
+        $context = user_context::instance($owner->id);
+        $otheruser = $generator->create_user();
+        $othercontext = user_context::instance($otheruser->id);
+        $itemid = $this->create_item($owner->id, 'Owned cart item');
+        $ownedfile = $this->create_backup($context, $itemid, 'owned.mbz');
+        $orphanfile = $this->create_backup($context, 0, 'unlinked.mbz');
+        $otheritemid = $this->create_item($otheruser->id, 'Other cart item');
+        $otherfile = $this->create_backup($othercontext, $otheritemid, 'other.mbz');
+        $cache = \cache::make(self::COMPONENT, 'section_names');
+        $ownedhash = $ownedfile->get_contenthash();
+        $orphanhash = $orphanfile->get_contenthash();
+        $otherhash = $otherfile->get_contenthash();
+        self::assertTrue($cache->set($ownedhash, [1 => 'Owned section']));
+        self::assertTrue($cache->set($orphanhash, [2 => 'Orphan section']));
+        self::assertTrue($cache->set($otherhash, [3 => 'Other section']));
+
+        switch ($operation) {
+            case 'context':
+                provider::delete_data_for_all_users_in_context($context);
+                break;
+            case 'user':
+                provider::delete_data_for_user(new approved_contextlist(
+                    $owner,
+                    self::COMPONENT,
+                    [$context->id, $othercontext->id],
+                ));
+                break;
+            case 'userlist':
+                provider::delete_data_for_users(new approved_userlist(
+                    $context,
+                    self::COMPONENT,
+                    [$owner->id, $otheruser->id],
+                ));
+                break;
+        }
+
+        $fs = get_file_storage();
+        self::assertFalse($DB->record_exists(self::TABLE, ['user_id' => $owner->id]));
+        self::assertEmpty($fs->get_area_files($context->id, self::COMPONENT, self::FILEAREA));
+        self::assertTrue($DB->record_exists(self::TABLE, ['id' => $otheritemid, 'user_id' => $otheruser->id]));
+        self::assertNotFalse($fs->get_file_by_id($otherfile->get_id()));
+        self::assertFalse($cache->get($ownedhash));
+        self::assertFalse($cache->get($orphanhash));
+        self::assertSame([3 => 'Other section'], $cache->get($otherhash));
+    }
+
+    /**
+     * Provide the privacy deletion APIs to exercise.
+     *
+     * @return array<string, array{string}> Named deletion operations.
+     */
+    public static function deletion_operations(): array {
+        return [
+            'all users in context' => ['context'],
+            'approved contexts for a user' => ['user'],
+            'approved users in context' => ['userlist'],
+        ];
+    }
+
+    /**
+     * A restore outcome alone is discoverable and erasable even after its destination course is deleted.
+     */
+    public function test_delete_data_for_user_removes_cache_only_outcomes_for_deleted_course(): void {
+        global $DB;
+
+        $this->setAdminUser();
+        $generator = self::getDataGenerator();
+        $owner = $generator->create_user();
+        $otheruser = $generator->create_user();
+        $context = user_context::instance($owner->id);
+        $course = $generator->create_course();
+        $courseid = (int)$course->id;
+        $destination = ['to_section_id' => 0, 'refresh_course' => true];
+        $outcomes = factory::make()->restore()->outcomes();
+        self::assertTrue($outcomes->save(
+            (int)$owner->id,
+            $courseid,
+            1,
+            false,
+            'Owned copy',
+            $destination,
+            outcome_repository::COPY_COMPLETED,
+        ));
+        self::assertTrue($outcomes->save(
+            (int)$otheruser->id,
+            $courseid,
+            2,
+            false,
+            'Other copy',
+            $destination,
+            outcome_repository::COPY_COMPLETED,
+        ));
+        self::assertTrue(delete_course($course, false));
+        self::assertFalse($DB->record_exists('course', ['id' => $courseid]));
+        self::assertFalse($DB->record_exists(self::TABLE, ['user_id' => $owner->id]));
+        self::assertEmpty(get_file_storage()->get_area_files($context->id, self::COMPONENT, self::FILEAREA));
+        self::assertArrayHasKey(1, $outcomes->get_recent((int)$owner->id, $courseid));
+        $otheroutcomes = $outcomes->get_recent((int)$otheruser->id, $courseid);
+        self::assertArrayHasKey(2, $otheroutcomes);
+
+        $contexts = provider::get_contexts_for_userid((int)$owner->id);
+        self::assertEquals([$context->id], $contexts->get_contextids());
+        $users = new userlist($context, self::COMPONENT);
+        provider::get_users_in_context($users);
+        self::assertEquals([$owner->id], $users->get_userids());
+
+        provider::delete_data_for_user(new approved_contextlist($owner, self::COMPONENT, $contexts->get_contextids()));
+
+        self::assertSame([], $outcomes->get_recent((int)$owner->id, $courseid));
+        self::assertSame($otheroutcomes, $outcomes->get_recent((int)$otheruser->id, $courseid));
+        self::assertEmpty(provider::get_contexts_for_userid((int)$owner->id)->get_contextids());
+    }
+
+    /**
+     * Unrelated contexts or users cannot delete an existing cart.
+     */
+    public function test_deletion_rejects_unrelated_contexts_and_unapproved_users(): void {
+        global $DB;
+
+        $generator = self::getDataGenerator();
+        $owner = $generator->create_user();
+        $context = user_context::instance($owner->id);
+        $otheruser = $generator->create_user();
+        $othercontext = user_context::instance($otheruser->id);
+        $systemcontext = \context_system::instance();
+        $itemid = $this->create_item($owner->id, 'Owned cart item');
+        $file = $this->create_backup($context, $itemid, 'owned.mbz');
+        $otheritemid = $this->create_item($otheruser->id, 'Other cart item');
+        $otherfile = $this->create_backup($othercontext, $otheritemid, 'other.mbz');
+
+        provider::delete_data_for_all_users_in_context($systemcontext);
+        provider::delete_data_for_user(new approved_contextlist(
+            $owner,
+            self::COMPONENT,
+            [$systemcontext->id, $othercontext->id],
+        ));
+        provider::delete_data_for_users(new approved_userlist($systemcontext, self::COMPONENT, [$owner->id]));
+        provider::delete_data_for_users(new approved_userlist($context, self::COMPONENT, [$otheruser->id]));
+
+        $fs = get_file_storage();
+        self::assertTrue($DB->record_exists(self::TABLE, ['id' => $itemid]));
+        self::assertTrue($DB->record_exists(self::TABLE, ['id' => $otheritemid]));
+        self::assertNotFalse($fs->get_file_by_id($file->get_id()));
+        self::assertNotFalse($fs->get_file_by_id($otherfile->get_id()));
+    }
+
+    /**
+     * Core's file-deletion callback invalidates only Sharing Cart backup hashes after the file record is gone.
+     */
+    public function test_core_file_deletion_invalidates_only_sharing_cart_backup_cache(): void {
+        $context = user_context::instance(self::getDataGenerator()->create_user()->id);
+        $backupfile = $this->create_backup($context, 0, 'deleted-backup.mbz');
+        $hash = $backupfile->get_contenthash();
+        $cache = \cache::make(self::COMPONENT, 'section_names');
+        self::assertTrue($cache->set($hash, [7 => 'Cached title']));
+
+        $unrelatedfile = get_file_storage()->create_file_from_string([
+            'contextid' => $context->id,
+            'component' => self::COMPONENT,
+            'filearea' => 'unrelated',
+            'itemid' => 0,
+            'filepath' => '/',
+            'filename' => 'unrelated.txt',
+            'userid' => $context->instanceid,
+        ], 'Sharing Cart privacy fixture: deleted-backup.mbz');
+        self::assertSame($hash, $unrelatedfile->get_contenthash());
+
+        $unrelatedfile->delete();
+        self::assertSame([7 => 'Cached title'], $cache->get($hash));
+
+        $backupfile->delete();
+        self::assertFalse($cache->get($hash));
+    }
+
+    /**
+     * Insert a cart row without running the backup task.
+     *
+     * @param int $userid Owner of the cart item.
+     * @param string $name Item name.
+     * @return int Item ID.
+     */
+    private function create_item(int $userid, string $name): int {
+        global $DB;
+
+        return $DB->insert_record(self::TABLE, [
+            'user_id' => $userid,
+            'old_instance_id' => 1,
+            'type' => 'mod_page',
+            'name' => $name,
+            'status' => entity::STATUS_BACKEDUP,
+            'original_course_fullname' => 'Source course',
+            'version' => entity::CURRENT_BACKUP_VERSION,
+            'timecreated' => 1700000000,
+            'timemodified' => 1700000000,
+        ]);
+    }
+
+    /**
+     * Store harmless fixture content in the cart backup file area.
+     *
+     * @param user_context $context Owner's context.
+     * @param int $itemid Cart item ID.
+     * @param string $filename Backup filename.
+     * @return \stored_file Stored fixture.
+     */
+    private function create_backup(user_context $context, int $itemid, string $filename): \stored_file {
+        return get_file_storage()->create_file_from_string([
+            'contextid' => $context->id,
+            'component' => self::COMPONENT,
+            'filearea' => self::FILEAREA,
+            'itemid' => $itemid,
+            'filepath' => '/',
+            'filename' => $filename,
+            'userid' => $context->instanceid,
+        ], 'Sharing Cart privacy fixture: ' . $filename);
+    }
+
+    /**
+     * Queue a restore task with the supplied snapshot for privacy-provider tests.
+     *
+     * @param int $userid Owner of the queued restore.
+     * @param int $courseid Restore destination.
+     * @param array $customdata Serialized task snapshot.
+     * @return int Queued task ID.
+     */
+    private function queue_pending_restore(int $userid, int $courseid, array $customdata): int {
+        $task = new \block_sharing_cart\task\asynchronous_restore_task();
+        $customdata['courseid'] = $customdata['courseid'] ?? $courseid;
+        $task->set_custom_data($customdata);
+        $task->set_userid($userid);
+        return (int)\core\task\manager::queue_adhoc_task($task);
+    }
+}

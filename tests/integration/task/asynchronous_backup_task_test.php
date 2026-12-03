@@ -20,6 +20,13 @@ use block_sharing_cart\app\factory;
 use block_sharing_cart\app\item\entity;
 use block_sharing_cart\task\asynchronous_backup_task;
 
+// @codeCoverageIgnoreStart
+defined('MOODLE_INTERNAL') || die();
+// @codeCoverageIgnoreEnd
+
+require_once(__DIR__ . '/../../fixtures/backup_publication_test_task.php');
+require_once(__DIR__ . '/../../fixtures/backup_contention_lock_factory.php');
+
 /**
  * Async backup tests for the Sharing Cart block.
  *
@@ -78,21 +85,26 @@ final class asynchronous_backup_task_test extends \advanced_testcase
      * create_task
      *
      * @param asynchronous_backup_task $task
+     * @param callable|null $beforefinalize Run immediately before backup finalization.
      * @return asynchronous_backup_task
      */
-    private function create_task(asynchronous_backup_task $task): asynchronous_backup_task {
-        return new class ($task) extends asynchronous_backup_task {
+    private function create_task(asynchronous_backup_task $task, ?callable $beforefinalize = null): asynchronous_backup_task {
+        return new class ($task, $beforefinalize) extends asynchronous_backup_task {
             /** @var asynchronous_backup_task $task */
             private asynchronous_backup_task $task;
+            /** @var ?\Closure Callback run immediately before backup finalization. */
+            private ?\Closure $beforefinalize;
 
             /**
              * __construct
              *
              * @param asynchronous_backup_task $task
+             * @param callable|null $beforefinalize
              */
-            public function __construct(asynchronous_backup_task $task) {
+            public function __construct(asynchronous_backup_task $task, ?callable $beforefinalize = null) {
                 $this->task = $task;
                 $this->task->output = false;
+                $this->beforefinalize = $beforefinalize === null ? null : \Closure::fromCallable($beforefinalize);
             }
 
             /**
@@ -166,6 +178,9 @@ final class asynchronous_backup_task_test extends \advanced_testcase
              * @return void
              */
             protected function after_backup_finished_hook(\backup_controller $backupcontroller): void {
+                if ($this->beforefinalize !== null) {
+                    ($this->beforefinalize)();
+                }
                 $this->task->after_backup_finished_hook($backupcontroller);
             }
 
@@ -178,6 +193,16 @@ final class asynchronous_backup_task_test extends \advanced_testcase
              */
             public function call(string $method, mixed ...$args): mixed {
                 return $this->task->{$method}(...$args);
+            }
+
+            /**
+             * Run the wrapped finalization hook, including the race-injection callback.
+             *
+             * @param \backup_controller $backupcontroller
+             * @return void
+             */
+            public function finalize(\backup_controller $backupcontroller): void {
+                $this->after_backup_finished_hook($backupcontroller);
             }
         };
     }
@@ -402,6 +427,300 @@ final class asynchronous_backup_task_test extends \advanced_testcase
         $childitems = $this->factory->item()->repository()->get_by_parent_item_id($item->get_id());
         self::assertCount(1, $childitems);
         self::assertSame('mod_quiz', $childitems->first()->get_type());
+    }
+
+    /**
+     * Erasure can complete after archive preparation and before final publication without an archive being recreated.
+     */
+    public function test_erasure_during_backup_finalization_discards_prepared_archive(): void {
+        global $DB, $USER;
+        self::setAdminUser();
+
+        $generator = self::getDataGenerator();
+        $course = $generator->create_course();
+        $section = $this->create_section($course->id, ['name' => 'Erased backup section']);
+        $generator->create_module('page', [
+            'course' => $course->id,
+            'section' => $section->section,
+            'name' => 'Erased backup page',
+        ]);
+        $item = $this->factory->item()->repository()->insert_section(
+            $section,
+            $USER->id,
+            null,
+            entity::STATUS_AWAITING_BACKUP
+        );
+
+        $backup = $this->factory->backup()->handler()->backup_section(
+            $section,
+            $item,
+            ['users' => false, 'anonymize' => false]
+        );
+        $usercontext = \core\context\user::instance((int)$USER->id);
+        $erasurecompletedbeforepublication = false;
+        $task = new class ($this->factory, function () use ($usercontext, &$erasurecompletedbeforepublication): void {
+            \block_sharing_cart\privacy\provider::delete_data_for_all_users_in_context($usercontext);
+            $erasurecompletedbeforepublication = true;
+        }) extends asynchronous_backup_task {
+            /** @var factory Test factory. */
+            private factory $testfactory;
+            /** @var \Closure Callback run after archive metadata preparation, before lock acquisition. */
+            private \Closure $afterprepare;
+
+            /**
+             * Constructor.
+             *
+             * @param factory $testfactory
+             * @param callable $afterprepare
+             */
+            public function __construct(factory $testfactory, callable $afterprepare) {
+                $this->testfactory = $testfactory;
+                $this->afterprepare = \Closure::fromCallable($afterprepare);
+                $this->output = false;
+            }
+
+            /**
+             * Return the test factory.
+             *
+             * @return factory
+             */
+            protected function factory(): factory {
+                return $this->testfactory;
+            }
+
+            /**
+             * Prepare metadata, then run erasure before the finalization lock is acquired.
+             *
+             * @param \stored_file $file
+             * @param entity $item
+             * @param array $sectiontree
+             * @return array
+             */
+            protected function prepare_backup_item_data(\stored_file $file, entity $item, array $sectiontree): array {
+                $backupdata = parent::prepare_backup_item_data($file, $item, $sectiontree);
+                ($this->afterprepare)();
+                return $backupdata;
+            }
+
+            /**
+             * Run the pre-backup hook for the test controller.
+             *
+             * @param \backup_controller $controller
+             * @return void
+             */
+            public function prepare(\backup_controller $controller): void {
+                $this->before_backup_started_hook($controller);
+            }
+
+            /**
+             * Run the finalization hook for the completed test backup.
+             *
+             * @param \backup_controller $controller
+             * @return void
+             */
+            public function finalize(\backup_controller $controller): void {
+                $this->after_backup_finished_hook($controller);
+            }
+        };
+        $task->set_custom_data($backup['task']->get_custom_data());
+        $task->set_userid((int)$USER->id);
+        $task->set_id((int)$backup['task']->get_id());
+
+        $controller = $backup['controller'];
+        $task->prepare($controller);
+        \backup_controller_dbops::apply_version_and_release();
+        $controller->execute_plan();
+        $task->finalize($controller);
+        $controller->destroy();
+
+        self::assertTrue($erasurecompletedbeforepublication);
+        self::assertFalse($DB->record_exists('block_sharing_cart_items', ['id' => $item->get_id()]));
+        self::assertEmpty(get_file_storage()->get_area_files(
+            $usercontext->id,
+            'block_sharing_cart',
+            'backup',
+            $item->get_id(),
+            false
+        ));
+    }
+
+    /**
+     * A failure reading optional titles must not prevent a completed archive from becoming ready.
+     */
+    public function test_title_extraction_failure_still_publishes_backup(): void {
+        global $USER;
+        self::setAdminUser();
+        $generator = self::getDataGenerator();
+        $course = $generator->create_course();
+        $section = $this->create_section($course->id, ['name' => 'Section with a title']);
+        $generator->create_module('page', ['course' => $course->id, 'section' => $section->section]);
+        $repository = $this->factory->item()->repository();
+        $item = $repository->insert_section($section, $USER->id, null, entity::STATUS_AWAITING_BACKUP);
+        $backup = $this->factory->backup()->handler()->backup_section(
+            $section,
+            $item,
+            ['users' => false, 'anonymize' => false]
+        );
+
+        $task = new backup_publication_test_task($backup['controller'], true);
+        $task->set_custom_data($backup['task']->get_custom_data());
+        $task->set_userid((int)$USER->id);
+        $this->expectOutputRegex('/Could not read Sharing Cart section titles: Simulated section title extraction failure/');
+        $task->execute();
+
+        self::assertTrue($task->titleextractionattempted);
+        self::assertNull($task->sectionnames);
+        $readyitem = $repository->get_by_id($item->get_id());
+        self::assertSame(entity::STATUS_BACKEDUP, $readyitem->get_status());
+        $file = $repository->get_stored_file_by_item($readyitem);
+        self::assertNotNull($file);
+        self::assertFalse(get_file_storage()->get_file_by_id($task->stagingfileid));
+        self::assertNull($this->factory->backup()->handler()->get_section_custom_name($file, (int)$section->id));
+        self::assertCount(1, $repository->get_by_parent_item_id($item->get_id()));
+    }
+
+    /**
+     * Failure to prepare required metadata removes the core staging archive and fails the cart item.
+     */
+    public function test_metadata_preparation_failure_discards_staging_archive(): void {
+        global $USER;
+        self::setAdminUser();
+        $generator = self::getDataGenerator();
+        $course = $generator->create_course();
+        $section = $this->create_section($course->id, ['name' => 'Metadata failure']);
+        $generator->create_module('page', ['course' => $course->id, 'section' => $section->section]);
+        $repository = $this->factory->item()->repository();
+        $item = $repository->insert_section($section, $USER->id, null, entity::STATUS_AWAITING_BACKUP);
+        $backup = $this->factory->backup()->handler()->backup_section(
+            $section,
+            $item,
+            ['users' => false, 'anonymize' => false]
+        );
+
+        $task = new backup_publication_test_task($backup['controller'], false, true);
+        $task->set_custom_data($backup['task']->get_custom_data());
+        $task->set_userid((int)$USER->id);
+        try {
+            $task->execute();
+        } finally {
+            $backup['controller']->destroy();
+        }
+
+        self::assertGreaterThan(0, $task->stagingfileid);
+        self::assertFalse(get_file_storage()->get_file_by_id($task->stagingfileid));
+        $faileditem = $repository->get_by_id($item->get_id());
+        self::assertSame(entity::STATUS_BACKUP_FAILED, $faileditem->get_status());
+        self::assertNull($repository->get_stored_file_by_item($faileditem));
+    }
+
+    /**
+     * A child insertion failure rolls back the partial tree and removes the unpublished cart archive.
+     */
+    public function test_child_insertion_failure_rolls_back_backup_publication(): void {
+        global $DB, $USER;
+        // The task handles its own rollback; a test transaction would defer it until test teardown.
+        $this->preventResetByRollback();
+        self::assertFalse($DB->is_transaction_started());
+        self::setAdminUser();
+        $generator = self::getDataGenerator();
+        $course = $generator->create_course();
+        $section = $this->create_section($course->id, ['name' => 'Partial publication']);
+        $page = $generator->create_module('page', ['course' => $course->id, 'section' => $section->section]);
+        $repository = $this->factory->item()->repository();
+        $item = $repository->insert_section($section, $USER->id, null, entity::STATUS_AWAITING_BACKUP);
+        $backup = $this->factory->backup()->handler()->backup_section(
+            $section,
+            $item,
+            ['users' => false, 'anonymize' => false]
+        );
+
+        $task = new class ($backup['controller'], false) extends backup_publication_test_task {
+            /** @var bool Whether a real activity precedes the invalid one in the prepared metadata. */
+            public bool $hasfirstactivity = false;
+
+            /**
+             * Add an activity that no longer exists after the valid activity from the real archive.
+             *
+             * @param \stored_file $file
+             * @param entity $item
+             * @param array $sectiontree
+             * @return array
+             */
+            protected function prepare_backup_item_data(\stored_file $file, entity $item, array $sectiontree): array {
+                $data = parent::prepare_backup_item_data($file, $item, $sectiontree);
+                $section = $data['sections'][$item->get_old_instance_id()];
+                $this->hasfirstactivity = !empty($section->activities);
+                $section->activities[] = (object)['moduleid' => 2147483647, 'modulename' => 'page'];
+                return $data;
+            }
+        };
+        $task->set_custom_data($backup['task']->get_custom_data());
+        $task->set_userid((int)$USER->id);
+        try {
+            $task->execute();
+        } finally {
+            $backup['controller']->destroy();
+        }
+
+        self::assertTrue($task->hasfirstactivity);
+        self::assertTrue($DB->record_exists('course_modules', ['id' => $page->cmid]));
+        self::assertFalse(get_file_storage()->get_file_by_id($task->stagingfileid));
+        $faileditem = $repository->get_by_id($item->get_id());
+        self::assertSame(entity::STATUS_BACKUP_FAILED, $faileditem->get_status());
+        self::assertNull($faileditem->get_file_id());
+        self::assertCount(0, $repository->get_by_parent_item_id($item->get_id()));
+        self::assertEmpty(get_file_storage()->get_area_files(
+            \context_user::instance((int)$USER->id)->id,
+            'block_sharing_cart',
+            'backup',
+            $item->get_id(),
+            includedirs: false
+        ));
+    }
+
+    /**
+     * Contention at finalization removes the temporary archive and leaves no ready cart item.
+     */
+    public function test_finalization_lock_timeout_discards_staging_archive(): void {
+        global $CFG, $USER;
+        self::setAdminUser();
+        $generator = self::getDataGenerator();
+        $course = $generator->create_course();
+        $section = $this->create_section($course->id, ['name' => 'Locked backup']);
+        $generator->create_module('page', ['course' => $course->id, 'section' => $section->section]);
+        $repository = $this->factory->item()->repository();
+        $item = $repository->insert_section($section, $USER->id, null, entity::STATUS_AWAITING_BACKUP);
+        $backup = $this->factory->backup()->handler()->backup_section(
+            $section,
+            $item,
+            ['users' => false, 'anonymize' => false]
+        );
+
+        $lockfactory = new \core\lock\file_lock_factory('block_sharing_cart_backup_finalization');
+        $lock = $lockfactory->get_lock('user_' . $USER->id, 0);
+        self::assertInstanceOf(\core\lock\lock::class, $lock);
+        $oldlockfactory = $CFG->lock_factory ?? null;
+        $CFG->lock_factory = backup_contention_lock_factory::class;
+        try {
+            $task = new backup_publication_test_task($backup['controller'], false);
+            $task->set_custom_data($backup['task']->get_custom_data());
+            $task->set_userid((int)$USER->id);
+            $task->execute();
+        } finally {
+            $lock->release();
+            $backup['controller']->destroy();
+            if ($oldlockfactory === null) {
+                unset($CFG->lock_factory);
+            } else {
+                $CFG->lock_factory = $oldlockfactory;
+            }
+        }
+
+        self::assertGreaterThan(0, $task->stagingfileid);
+        self::assertFalse(get_file_storage()->get_file_by_id($task->stagingfileid));
+        $faileditem = $repository->get_by_id($item->get_id());
+        self::assertSame(entity::STATUS_BACKUP_FAILED, $faileditem->get_status());
+        self::assertNull($repository->get_stored_file_by_item($faileditem));
     }
 
     /**

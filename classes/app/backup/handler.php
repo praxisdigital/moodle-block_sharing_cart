@@ -57,7 +57,7 @@ class handler
      * @param \stored_file $file
      * @return object
      */
-    private function get_backup_info(\stored_file $file): object {
+    public function get_backup_info(\stored_file $file): object {
         // File storage instance.
         $fs = get_file_storage();
         $filepath = $fs->get_file_system()->get_local_path_from_storedfile($file, true);
@@ -228,6 +228,112 @@ class handler
     }
 
     /**
+     * Read a cached title without opening the archive, including on a cache miss.
+     *
+     * @param \stored_file $file
+     * @param int $sectionid original section id
+     * @return string|null Custom title, empty for an unnamed section, or null when the section XML is unavailable.
+     */
+    public function get_section_custom_name(\stored_file $file, int $sectionid): ?string {
+        $names = \cache::make('block_sharing_cart', 'section_names')->get($file->get_contenthash());
+        return $names === false ? null : ($names[$sectionid] ?? null);
+    }
+
+    /**
+     * Invalidate title metadata when its archive is deleted.
+     *
+     * @param \stored_file $file
+     * @return void
+     */
+    public function invalidate_cached_section_custom_names(\stored_file $file): void {
+        $this->invalidate_cached_section_custom_names_by_hash($file->get_contenthash());
+    }
+
+    /**
+     * Invalidate title metadata using a file record after core has removed the stored file.
+     *
+     * @param string $contenthash Deleted archive content hash.
+     * @return void
+     */
+    public function invalidate_cached_section_custom_names_by_hash(string $contenthash): void {
+        if ($contenthash === '') {
+            return;
+        }
+        \cache::make('block_sharing_cart', 'section_names')->delete($contenthash);
+    }
+
+    /**
+     * Cache custom titles in one archive pass during backup processing, including nested section titles.
+     *
+     * TGZ's onlyfiles filter saves disk writes, not decompression: the entire archive is still streamed.
+     *
+     * @param \stored_file $file
+     * @param int[] $sectionids Original section ids.
+     * @return void
+     */
+    public function cache_section_custom_names(\stored_file $file, array $sectionids): void {
+        if (!$sectionids) {
+            return;
+        }
+
+        $names = $this->get_section_custom_names($file, $sectionids);
+        $this->cache_section_custom_names_by_hash($file->get_contenthash(), $names);
+    }
+
+    /**
+     * Read custom section titles from the archive without publishing them to the application cache.
+     *
+     * @param \stored_file $file
+     * @param int[] $sectionids Original section IDs.
+     * @return array<int, string> Custom titles keyed by original section ID.
+     */
+    public function get_section_custom_names(\stored_file $file, array $sectionids): array {
+        if (!$sectionids) {
+            return [];
+        }
+
+        $paths = [];
+        foreach (array_unique(array_map('intval', $sectionids)) as $sectionid) {
+            $paths[$sectionid] = 'sections/section_' . $sectionid . '/section.xml';
+        }
+        $tempdir = make_request_directory();
+        try {
+            $packer = get_file_packer('application/vnd.moodle.backup');
+            // ZIP extraction drops the filter for stored_file inputs, so use the local archive path.
+            $filepath = get_file_storage()->get_file_system()->get_local_path_from_storedfile($file, true);
+            $packer->extract_to_pathname($filepath, $tempdir, array_values($paths));
+            $names = [];
+            foreach ($paths as $sectionid => $sectionpath) {
+                $xmlpath = $tempdir . '/' . $sectionpath;
+                if (!is_readable($xmlpath)) {
+                    continue;
+                }
+                $section = simplexml_load_file($xmlpath, \SimpleXMLElement::class, LIBXML_NONET);
+                if ($section === false || !isset($section->name)) {
+                    continue;
+                }
+                $name = (string)$section->name;
+                // Moodle's backup XML transformer encodes database NULL with this marker.
+                $names[$sectionid] = $name === '$@NULL@$' ? '' : $name;
+            }
+            return $names;
+        } finally {
+            remove_dir($tempdir);
+        }
+    }
+
+    /**
+     * Publish titles prepared earlier, once the owning cart item has been revalidated under its finalization lock.
+     *
+     * @param string $contenthash Archive content hash.
+     * @param array $names Custom titles keyed by original section ID.
+     * @return void
+     */
+    public function cache_section_custom_names_by_hash(string $contenthash, array $names): void {
+        \cache::make('block_sharing_cart', 'section_names')->set($contenthash, $names);
+    }
+
+    /**
      * get_backup_course_info
      *
      * @param \stored_file $file
@@ -239,6 +345,35 @@ class handler
         return [
             'id' => $info->original_course_id,
             'fullname' => $info->original_course_fullname,
+        ];
+    }
+
+    /**
+     * Prepare archive-derived data before acquiring the per-user backup finalization lock.
+     *
+     * @param \stored_file $file Completed temporary backup archive.
+     * @param array $sectiontree Descendant sections captured at backup time.
+     * @param bool $issection Whether custom section titles should be cached.
+     * @return array{course_info: array, sections: array, section_names: array|null} Prepared archive metadata.
+     */
+    public function prepare_backup_item_data(\stored_file $file, array $sectiontree, bool $issection): array {
+        $courseinfo = $this->get_backup_course_info($file);
+        $sections = $this->get_backup_item_tree($file, $sectiontree);
+
+        $sectionnames = null;
+        if ($issection && !empty($sections)) {
+            try {
+                $sectionnames = $this->get_section_custom_names($file, array_keys($sections));
+            } catch (\Throwable $e) {
+                // Placement hints are optional; the backup can still be published without them.
+                mtrace('Could not read Sharing Cart section titles: ' . $e->getMessage());
+            }
+        }
+
+        return [
+            'course_info' => $courseinfo,
+            'sections' => $sections,
+            'section_names' => $sectionnames,
         ];
     }
 
