@@ -142,6 +142,8 @@ final class asynchronous_restore_task_test extends \advanced_testcase
     public function test_lifecycle_lock_contention_defers_without_exhausting_attempts(): void {
         global $CFG, $DB, $USER;
 
+        // The real cron runner rejects an outer PHPUnit transaction and would roll back the queued task.
+        $this->preventResetByRollback();
         $userid = (int)$USER->id;
         $source = $this->create_course(1, [1 => 'Contention source']);
         $this->add_page($source, 1, 'Deferred page');
@@ -151,6 +153,7 @@ final class asynchronous_restore_task_test extends \advanced_testcase
         $tasks = \core\task\manager::get_adhoc_tasks(asynchronous_restore_task::class);
         self::assertCount(1, $tasks);
         $taskid = (int)reset($tasks)->get_id();
+        self::assertFalse($DB->is_transaction_started());
 
         $oldlockfactory = $CFG->lock_factory ?? null;
         $CFG->lock_factory = restore_contention_lock_factory::class;
