@@ -353,53 +353,53 @@ class repository extends \block_sharing_cart\app\repository
         array $sectiontree,
         array $backupdata
     ): void {
-        // Keep the root unavailable while replacing its child tree, even if it was previously ready.
-        $rootitem->set_status(entity::STATUS_AWAITING_BACKUP);
-        $this->update($rootitem);
+        $transaction = $this->db->start_delegated_transaction();
+        try {
+            // Publish the archive and all its children together, never a usable partial tree.
+            $rootitem->set_status(entity::STATUS_AWAITING_BACKUP);
+            $this->update($rootitem);
 
-        foreach ($this->get_by_parent_item_id($rootitem->get_id()) as $childitem) {
-            $this->delete_by_id($childitem->get_id());
-        }
+            foreach ($this->get_by_parent_item_id($rootitem->get_id()) as $childitem) {
+                $this->delete_by_id($childitem->get_id());
+            }
 
-        $rootitem->set_file_id($file->get_id());
-        $courseinfo = $backupdata['course_info'];
-        $rootitem->set_original_course_fullname($courseinfo['fullname'] ?? null);
-        $this->update($rootitem);
+            $rootitem->set_file_id($file->get_id());
+            $courseinfo = $backupdata['course_info'];
+            $rootitem->set_original_course_fullname($courseinfo['fullname'] ?? null);
+            $this->update($rootitem);
 
-        $sections = $backupdata['sections'];
+            $sections = $backupdata['sections'];
+            if (!isset($sections['lone_activity'])) {
+                if (empty($sections)) {
+                    throw new \Exception('Backup file was empty.');
+                }
 
-        if (isset($sections['lone_activity'])) {
+                if ($rootitem->is_subsection()) {
+                    $this->insert_activities($sections[array_key_first($sections)]->activities, $rootitem);
+                } else {
+                    $this->insert_section_tree($sections, $rootitem, $sectiontree);
+                }
+            }
+
             $rootitem->set_status(entity::STATUS_BACKEDUP);
             $rootitem->set_timemodified(time());
             $this->update($rootitem);
-            return;
-        }
-        if (empty($sections)) {
-            throw new \Exception("Backup file was empty.");
-        }
-
-        if ($rootitem->is_subsection()) {
-            $this->insert_activities($sections[array_key_first($sections)]->activities, $rootitem);
-        } else {
-            $this->insert_section_tree($sections, $rootitem, $sectiontree);
+            $transaction->allow_commit();
+        } catch (\Throwable $e) {
+            $transaction->rollback($e);
         }
 
-        if ($backupdata['section_names'] !== null) {
+        if (!isset($sections['lone_activity']) && $backupdata['section_names'] !== null) {
             try {
                 $this->basefactory->backup()->handler()->cache_section_custom_names_by_hash(
                     $file->get_contenthash(),
                     $backupdata['section_names']
                 );
-            } catch (\Exception $e) {
+            } catch (\Throwable $e) {
                 // Placement hints are optional; keep the usable backup and build its item tree.
                 mtrace('Could not cache Sharing Cart section titles: ' . $e->getMessage());
             }
         }
-
-        // Publish readiness last so restore dialogs never expose a partial child tree.
-        $rootitem->set_status(entity::STATUS_BACKEDUP);
-        $rootitem->set_timemodified(time());
-        $this->update($rootitem);
     }
 
     /**

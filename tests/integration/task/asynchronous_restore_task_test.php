@@ -32,6 +32,7 @@ defined('MOODLE_INTERNAL') || die();
 global $CFG;
 require_once($CFG->dirroot . '/backup/util/includes/backup_includes.php');
 require_once($CFG->dirroot . '/backup/util/includes/restore_includes.php');
+require_once(__DIR__ . '/../../fixtures/restore_contention_lock_factory.php');
 
 /**
  * Async restore tests for the Sharing Cart block.
@@ -133,6 +134,63 @@ final class asynchronous_restore_task_test extends \advanced_testcase
         self::assertSame(entity::STATUS_BACKEDUP, $item->get_status());
 
         return (int)$result->id;
+    }
+
+    /**
+     * Contention releases the runner and preserves the same queued restore until the lock is free.
+     */
+    public function test_lifecycle_lock_contention_defers_without_exhausting_attempts(): void {
+        global $CFG, $DB, $USER;
+
+        $userid = (int)$USER->id;
+        $source = $this->create_course(1, [1 => 'Contention source']);
+        $this->add_page($source, 1, 'Deferred page');
+        $itemid = $this->copy_section_to_cart((int)$source->sections[1]->id);
+        $target = $this->create_course(1);
+        self::assertTrue(item_into_section::execute($itemid, (int)$target->sections[1]->id, []));
+        $tasks = \core\task\manager::get_adhoc_tasks(asynchronous_restore_task::class);
+        self::assertCount(1, $tasks);
+        $taskid = (int)reset($tasks)->get_id();
+
+        $oldlockfactory = $CFG->lock_factory ?? null;
+        $CFG->lock_factory = restore_contention_lock_factory::class;
+        restore_contention_lock_factory::$timeouts = [];
+        $lockfactory = new \core\lock\file_lock_factory('block_sharing_cart_restore_lifecycle');
+        $lock = $lockfactory->get_lock('user_' . $userid, 0);
+        self::assertInstanceOf(\core\lock\lock::class, $lock);
+        try {
+            for ($attempt = 0; $attempt < 2; $attempt++) {
+                $task = \core\task\manager::get_adhoc_task($taskid);
+                self::assertNotNull($task);
+                self::assertSame($taskid, (int)$task->get_id());
+                \core\cron::run_inner_adhoc_task($task);
+                $record = $DB->get_record('task_adhoc', ['id' => $taskid], '*', MUST_EXIST);
+                self::assertSame(1, (int)$record->attemptsavailable);
+                self::assertGreaterThan(time(), (int)$record->nextruntime);
+                self::assertNull($record->timestarted);
+                if (method_exists($task, 'set_soft_retry_delay')) {
+                    self::assertSame(0, (int)$record->faildelay);
+                } else {
+                    self::assertSame(60, (int)$record->faildelay);
+                }
+                $DB->set_field('task_adhoc', 'nextruntime', time() - 1, ['id' => $taskid]);
+            }
+            self::assertSame([0, 0], restore_contention_lock_factory::$timeouts);
+            self::assertFalse($DB->record_exists('page', ['course' => $target->id, 'name' => 'Deferred page']));
+        } finally {
+            $lock->release();
+            if ($oldlockfactory === null) {
+                unset($CFG->lock_factory);
+            } else {
+                $CFG->lock_factory = $oldlockfactory;
+            }
+        }
+
+        $task = \core\task\manager::get_adhoc_task($taskid);
+        self::assertNotNull($task);
+        \core\cron::run_inner_adhoc_task($task);
+        self::assertFalse($DB->record_exists('task_adhoc', ['id' => $taskid]));
+        self::assertTrue($DB->record_exists('page', ['course' => $target->id, 'name' => 'Deferred page']));
     }
 
     /**

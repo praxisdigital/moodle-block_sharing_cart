@@ -119,6 +119,7 @@ $string['rename_item'] = 'Rename item';
 $string['replace_section_details'] = 'Also replace the title and description of "{$a}" with those of the copied section';
 $string['replace_section_details_help_text'] = 'If left unticked, the existing title and description are kept.' .
     ' The copied activities and subsections are added either way.';
+$string['restore_destination_unavailable'] = 'The item or destination is no longer available. Reload the page and try again.';
 $string['restore_failed'] = 'The restore failed (task id: {$a}). This message will disappear after a while.';
 $string['restore_failure_notice'] = 'Couldn’t copy “{$a}” to this course. Try again, or contact your site administrator if the problem continues.';
 $string['restore_post_copy_warning'] = '“{$a}” was copied, but some finishing steps failed. Check the destination before copying it again. Contact your site administrator if anything is missing or out of place.';

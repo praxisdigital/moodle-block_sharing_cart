@@ -5,6 +5,7 @@ import ModalEvents from 'core/modal_events';
 import {get_string as getString, get_strings as getStrings} from 'core/str';
 import Ajax from "core/ajax";
 import Notification from "core/notification";
+import * as Toast from 'core/toast';
 import RestoreSelection from './restore_selection';
 
 /**
@@ -847,7 +848,6 @@ export default class BlockElement {
 
         const asNewSection = Boolean(options.asNewSection);
         const isNewTargetSection = asNewSection || Boolean(dropTarget?.asNewSection);
-        const sectionName = sectionId > 0 ? this.#course.getSectionName(sectionId) : strings[5];
         const intoText = asNewSection && !dropTarget?.asNewSection ? strings[4] : strings[1];
         const divElement = document.getElementById('block_sharing_cart');
         const pageContextId = divElement.getAttribute('data-contextid');
@@ -863,10 +863,20 @@ export default class BlockElement {
             }
         );
 
+        if (!html?.trim()) {
+            await Toast.add(getString('restore_destination_unavailable', 'block_sharing_cart'), {
+                closeButton: true,
+                autohide: false,
+                type: 'warning',
+            });
+            return;
+        }
+
         if (returnElement && !returnElement.isConnected) {
             return;
         }
 
+        const sectionName = sectionId > 0 ? this.#course.getSectionName(sectionId) : strings[5];
         const modal = await ModalSaveCancel.create({
             title: strings[0] + ': ' +
                 '"' + item.getItemName().slice(0, 50).trim() + '"' +

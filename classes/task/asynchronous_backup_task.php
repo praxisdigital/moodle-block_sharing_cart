@@ -348,17 +348,22 @@ class asynchronous_backup_task extends \core\task\adhoc_task {
                 $this->output('Copying backup file into sharing cart...');
                 $sharingcartfile = $this->copy_backup_file_to_sharing_cart_filearea($file, $rootitem);
 
-                $this->output('Deleting original backup file...');
-                $file->delete();
-                $file = null;
+                try {
+                    $this->output('Deleting original backup file...');
+                    $file->delete();
+                    $file = null;
 
-                $this->output('Updating items in sharing cart using contents of backup file...');
-                $repository->update_sharing_cart_item_with_backup_file(
-                    $rootitem,
-                    $sharingcartfile,
-                    $sectiontree,
-                    $backupdata
-                );
+                    $this->output('Updating items in sharing cart using contents of backup file...');
+                    $repository->update_sharing_cart_item_with_backup_file(
+                        $rootitem,
+                        $sharingcartfile,
+                        $sectiontree,
+                        $backupdata
+                    );
+                } catch (\Throwable $e) {
+                    $sharingcartfile->delete();
+                    throw $e;
+                }
             } finally {
                 $lock->release();
             }

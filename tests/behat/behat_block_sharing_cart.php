@@ -26,6 +26,36 @@ require_once(__DIR__ . '/../../../../lib/behat/behat_base.php');
 class behat_block_sharing_cart extends behat_base
 {
     /**
+     * Simulate the server returning no restore form without interfering with other fragment requests.
+     *
+     * @Given the Sharing Cart restore form becomes unavailable
+     */
+    public function make_restore_form_unavailable(): void {
+        $this->getSession()->executeScript(<<<'JS'
+            require(['core/fragment', 'jquery'], (fragment, $) => {
+                const original = fragment.loadFragment;
+                fragment.loadFragment = (...args) => {
+                    if (args[0] === 'block_sharing_cart' && args[1] === 'item_restore_form') {
+                        return $.Deferred().resolve(' \n\t ', '').promise();
+                    }
+                    return original.apply(fragment, args);
+                };
+                window.sharingCartRestoreFragmentTest = {resume: () => { fragment.loadFragment = original; }};
+            });
+            JS);
+        $this->spin(fn() => $this->evaluate_script('return Boolean(window.sharingCartRestoreFragmentTest);'));
+    }
+
+    /**
+     * Allow the real restore form to load again.
+     *
+     * @When the Sharing Cart restore form becomes available again
+     */
+    public function restore_restore_form(): void {
+        $this->getSession()->executeScript('window.sharingCartRestoreFragmentTest.resume();');
+    }
+
+    /**
      * Provide the browser with a post-copy warning after a real restore has copied its content.
      *
      * @Given I report a finishing-step error for the copy into course :shortname

@@ -81,9 +81,17 @@ class asynchronous_restore_task extends \core\task\adhoc_task
         }
 
         $restorehandler = $factory->restore()->handler();
-        // Wait at least as long as core's maximum restore-plan execution time for another restore owned by this user.
-        $lock = $restorehandler->acquire_user_lifecycle_lock($userid, 3600);
+        // A waiting restore must not occupy a cron runner while another restore owns this user's lock.
+        $lock = $restorehandler->acquire_user_lifecycle_lock($userid, 0);
         if (!$lock) {
+            // Both the soft-retry and older failure paths decrement attempts. Contention is not an attempt.
+            $this->set_attempts_available($this->get_attempts_available() + 1);
+            if (method_exists($this, 'set_soft_retry_delay')) {
+                $this->set_soft_retry_delay(60);
+                return;
+            }
+            // Older Moodle versions do not support soft retries; preserve the task using their failure path.
+            $this->set_fail_delay(0);
             throw new \moodle_exception('locktimeout');
         }
 

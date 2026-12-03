@@ -614,6 +614,68 @@ final class asynchronous_backup_task_test extends \advanced_testcase
     }
 
     /**
+     * A child insertion failure rolls back the partial tree and removes the unpublished cart archive.
+     */
+    public function test_child_insertion_failure_rolls_back_backup_publication(): void {
+        global $DB, $USER;
+        self::setAdminUser();
+        $generator = self::getDataGenerator();
+        $course = $generator->create_course();
+        $section = $this->create_section($course->id, ['name' => 'Partial publication']);
+        $page = $generator->create_module('page', ['course' => $course->id, 'section' => $section->section]);
+        $repository = $this->factory->item()->repository();
+        $item = $repository->insert_section($section, $USER->id, null, entity::STATUS_AWAITING_BACKUP);
+        $backup = $this->factory->backup()->handler()->backup_section(
+            $section,
+            $item,
+            ['users' => false, 'anonymize' => false]
+        );
+
+        $task = new class ($backup['controller'], false) extends backup_publication_test_task {
+            /** @var bool Whether a real activity precedes the invalid one in the prepared metadata. */
+            public bool $hasfirstactivity = false;
+
+            /**
+             * Add an activity that no longer exists after the valid activity from the real archive.
+             *
+             * @param \stored_file $file
+             * @param entity $item
+             * @param array $sectiontree
+             * @return array
+             */
+            protected function prepare_backup_item_data(\stored_file $file, entity $item, array $sectiontree): array {
+                $data = parent::prepare_backup_item_data($file, $item, $sectiontree);
+                $section = $data['sections'][$item->get_old_instance_id()];
+                $this->hasfirstactivity = !empty($section->activities);
+                $section->activities[] = (object)['moduleid' => 2147483647, 'modulename' => 'page'];
+                return $data;
+            }
+        };
+        $task->set_custom_data($backup['task']->get_custom_data());
+        $task->set_userid((int)$USER->id);
+        try {
+            $task->execute();
+        } finally {
+            $backup['controller']->destroy();
+        }
+
+        self::assertTrue($task->hasfirstactivity);
+        self::assertTrue($DB->record_exists('course_modules', ['id' => $page->cmid]));
+        self::assertFalse(get_file_storage()->get_file_by_id($task->stagingfileid));
+        $faileditem = $repository->get_by_id($item->get_id());
+        self::assertSame(entity::STATUS_BACKUP_FAILED, $faileditem->get_status());
+        self::assertNull($faileditem->get_file_id());
+        self::assertCount(0, $repository->get_by_parent_item_id($item->get_id()));
+        self::assertEmpty(get_file_storage()->get_area_files(
+            \context_user::instance((int)$USER->id)->id,
+            'block_sharing_cart',
+            'backup',
+            $item->get_id(),
+            includedirs: false
+        ));
+    }
+
+    /**
      * Contention at finalization removes the temporary archive and leaves no ready cart item.
      */
     public function test_finalization_lock_timeout_discards_staging_archive(): void {
