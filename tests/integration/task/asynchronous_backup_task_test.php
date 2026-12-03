@@ -618,6 +618,9 @@ final class asynchronous_backup_task_test extends \advanced_testcase
      */
     public function test_child_insertion_failure_rolls_back_backup_publication(): void {
         global $DB, $USER;
+        // The task handles its own rollback; a test transaction would defer it until test teardown.
+        $this->preventResetByRollback();
+        self::assertFalse($DB->is_transaction_started());
         self::setAdminUser();
         $generator = self::getDataGenerator();
         $course = $generator->create_course();
