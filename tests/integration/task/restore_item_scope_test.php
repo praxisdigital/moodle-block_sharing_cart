@@ -299,8 +299,10 @@ final class restore_item_scope_test extends \advanced_testcase {
         try {
             $lockedsections = 0;
             foreach ($controller->get_plan()->get_tasks() as $task) {
-                if ($task instanceof \restore_section_task &&
-                    $task->get_setting('included')->get_status() === \base_setting::LOCKED_BY_PERMISSION) {
+                if (
+                    $task instanceof \restore_section_task &&
+                    $task->get_setting('included')->get_status() === \base_setting::LOCKED_BY_PERMISSION
+                ) {
                     $lockedsections++;
                 }
             }

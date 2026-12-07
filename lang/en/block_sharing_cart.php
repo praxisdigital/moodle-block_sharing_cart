@@ -96,7 +96,6 @@ $string['privacy:metadata:pending_restores:summary'] = 'Pending Sharing Cart res
     ' Erasure retries are also stored as tasks until cleanup succeeds.';
 $string['privacy:metadata:pending_restores:task_id'] = 'The Moodle asynchronous task ID.';
 $string['privacy:metadata:pending_restores:user_id'] = 'The ID of the user who requested the restore.';
-$string['task:privacy_erasure'] = 'Retry Sharing Cart privacy erasure';
 $string['privacy:metadata:restore_outcomes:copy_state'] = 'How far Moodle progressed when copying the item.';
 $string['privacy:metadata:restore_outcomes:course_id'] = 'The destination course ID.';
 $string['privacy:metadata:restore_outcomes:name'] = 'The item name shown for a failed copy.';
@@ -149,6 +148,7 @@ $string['settings:show_sharing_cart_basket_desc'] = 'Show the Sharing cart baske
     ' users can still drag and drop activities & sections into the Sharing cart.';
 $string['sharing_cart:addinstance'] = 'Add a new Sharing Cart block';
 $string['sharing_cart:manual_run_task'] = 'Manually run the backup/restore task';
+$string['task:privacy_erasure'] = 'Retry Sharing Cart privacy erasure';
 $string['the_course'] = 'the course';
 $string['you_do_not_have_permission_to_configure_restores'] = 'You do not have permission to configure restores.' .
     ' Please contact your administrator if you think this is a mistake.';

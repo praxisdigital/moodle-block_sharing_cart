@@ -401,7 +401,9 @@ final class provider_test extends provider_testcase {
         self::assertSame([3 => 'Other section'], $cache->get($otherhash));
     }
 
-    /** A real Moodle deletion request must leave durable cleanup after backup publication lock contention. */
+    /**
+     * A real Moodle deletion request must leave durable cleanup after backup publication lock contention.
+     */
     public function test_data_request_retries_erasure_after_backup_lock_timeout(): void {
         global $CFG, $DB;
 
@@ -524,7 +526,11 @@ final class provider_test extends provider_testcase {
         self::assertEmpty(get_file_storage()->get_area_files($context->id, self::COMPONENT, self::FILEAREA));
     }
 
-    /** @return array<string, array{string}> */
+    /**
+     * Provide each lock that can delay privacy cleanup.
+     *
+     * @return array<string, array{string}>
+     */
     public static function erasure_locks(): array {
         return [
             'queue' => ['block_sharing_cart_restore_queue'],
@@ -533,7 +539,9 @@ final class provider_test extends provider_testcase {
         ];
     }
 
-    /** A pending retry is discoverable, exportable and prevents new cart roots until cleanup completes. */
+    /**
+     * A pending retry is discoverable, exportable and prevents new cart roots until cleanup completes.
+     */
     public function test_pending_erasure_is_discoverable_and_blocks_new_cart_items(): void {
         self::setAdminUser();
         $generator = self::getDataGenerator();

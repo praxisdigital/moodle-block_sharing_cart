@@ -17,6 +17,7 @@
 namespace block_sharing_cart\task;
 
 // @codeCoverageIgnoreStart
+// phpcs:ignore moodle.Files.MoodleInternal.MoodleInternalNotNeeded -- Keep a guard on task classes.
 defined('MOODLE_INTERNAL') || die();
 // @codeCoverageIgnoreEnd
 
@@ -30,12 +31,20 @@ use block_sharing_cart\app\restore\erasure;
  * @license https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 final class privacy_erasure_task extends \core\task\adhoc_task {
-    /** @return string Localized task name shown to administrators. */
+    /**
+     * Return the localized task name shown to administrators.
+     *
+     * @return string
+     */
     public function get_name(): string {
         return get_string('task:privacy_erasure', 'block_sharing_cart');
     }
 
-    /** Run cleanup; retain the task and its erasure intent if any operation fails. */
+    /**
+     * Run cleanup; retain the task and its erasure intent if any operation fails.
+     *
+     * @return void
+     */
     public function execute(): void {
         try {
             $data = $this->get_custom_data();

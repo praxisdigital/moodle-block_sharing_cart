@@ -17,6 +17,7 @@
 namespace block_sharing_cart\privacy;
 
 // @codeCoverageIgnoreStart
+// phpcs:ignore moodle.Files.MoodleInternal.MoodleInternalNotNeeded -- Keep a guard on test fixtures.
 defined('MOODLE_INTERNAL') || die();
 // @codeCoverageIgnoreEnd
 
@@ -28,13 +29,22 @@ defined('MOODLE_INTERNAL') || die();
  * @license https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class privacy_contention_lock_factory extends \core\lock\file_lock_factory {
-    /** @inheritDoc */
+    /**
+     * Acquire a lock, using zero wait for privacy-related locks.
+     *
+     * @param string $resource
+     * @param int $timeout
+     * @param int $maxlifetime
+     * @return \core\lock\lock|false
+     */
     public function get_lock($resource, $timeout, $maxlifetime = 86400) {
-        if (in_array($this->type, [
-            'block_sharing_cart_restore_queue',
-            'block_sharing_cart_backup_finalization',
-            'block_sharing_cart_restore_outcomes',
-        ], true)) {
+        if (
+            in_array($this->type, [
+                'block_sharing_cart_restore_queue',
+                'block_sharing_cart_backup_finalization',
+                'block_sharing_cart_restore_outcomes',
+            ], true)
+        ) {
             $timeout = 0;
         }
         return parent::get_lock($resource, $timeout, $maxlifetime);

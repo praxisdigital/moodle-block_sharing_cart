@@ -17,6 +17,7 @@
 namespace block_sharing_cart\app\restore;
 
 // @codeCoverageIgnoreStart
+// phpcs:ignore moodle.Files.MoodleInternal.MoodleInternalNotNeeded -- Keep a guard on app classes.
 defined('MOODLE_INTERNAL') || die();
 // @codeCoverageIgnoreEnd
 

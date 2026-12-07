@@ -208,13 +208,20 @@ final class section_details_replacement {
     public function discard(int $courseid, int $sectionid, int $snapshotid = 0): void {
         $prefix = $this->snapshot_prefix($snapshotid);
         $files = get_file_storage()->get_area_files(
-            \core\context\course::instance($courseid)->id, self::COMPONENT, self::FILEAREA, $sectionid, 'id DESC', true
+            \core\context\course::instance($courseid)->id,
+            self::COMPONENT,
+            self::FILEAREA,
+            $sectionid,
+            'id DESC',
+            true
         );
         foreach ($files as $file) {
             $path = $file->get_filepath();
-            if (($path === $prefix . '/' && $file->get_filename() === self::SNAPSHOT_FILENAME) ||
+            if (
+                ($path === $prefix . '/' && $file->get_filename() === self::SNAPSHOT_FILENAME) ||
                 ($prefix !== '' && str_starts_with($path, $prefix . '/')) ||
-                ($prefix === '' && str_starts_with($path, self::FILES_PREFIX . '/'))) {
+                ($prefix === '' && str_starts_with($path, self::FILES_PREFIX . '/'))
+            ) {
                 $file->delete();
             }
         }

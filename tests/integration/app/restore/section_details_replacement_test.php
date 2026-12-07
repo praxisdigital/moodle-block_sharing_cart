@@ -84,7 +84,9 @@ final class section_details_replacement_test extends \advanced_testcase {
         factory::make()->restore()->section_details_replacement()->blank((int)$course->id, $sectionid);
     }
 
-    /** One restore must not replace or discard another restore's rollback data. */
+    /**
+     * One restore must not replace or discard another restore's rollback data.
+     */
     public function test_snapshots_are_isolated_by_restore_task(): void {
         global $DB;
 

@@ -91,8 +91,10 @@ class asynchronous_restore_task extends \core\task\adhoc_task
 
         try {
             // Privacy erasure may have removed a queued row after Moodle loaded this task object.
-            if ((new \block_sharing_cart\app\restore\erasure())->is_pending($userid) ||
-                !$restorehandler->is_pending_restore((int)$this->get_id(), $userid)) {
+            if (
+                (new \block_sharing_cart\app\restore\erasure())->is_pending($userid) ||
+                !$restorehandler->is_pending_restore((int)$this->get_id(), $userid)
+            ) {
                 mtrace('Sharing cart restore task was cancelled before execution.');
                 return;
             }
@@ -118,7 +120,11 @@ class asynchronous_restore_task extends \core\task\adhoc_task
         }
     }
 
-    /** Release the cron runner without counting lock contention as a failed restore. */
+    /**
+     * Release the cron runner without counting lock contention as a failed restore.
+     *
+     * @return void
+     */
     private function defer_for_contention(): void {
         $this->set_attempts_available($this->get_attempts_available() + 1);
         if (method_exists($this, 'set_soft_retry_delay')) {
@@ -200,8 +206,10 @@ class asynchronous_restore_task extends \core\task\adhoc_task
                 $this->before_restore_finished_hook($rc, $backupfile);
 
                 // Erasure can cancel the queue row while the preflight hook is preparing the destination.
-                if ((new \block_sharing_cart\app\restore\erasure())->is_pending($userid) ||
-                    !$restorehandler->is_pending_restore((int)$this->get_id(), $userid)) {
+                if (
+                    (new \block_sharing_cart\app\restore\erasure())->is_pending($userid) ||
+                    !$restorehandler->is_pending_restore((int)$this->get_id(), $userid)
+                ) {
                     mtrace('Sharing cart restore task was cancelled during preflight.');
                     $this->cleanup_cancelled_preflight($rc, $courseid);
                     return;

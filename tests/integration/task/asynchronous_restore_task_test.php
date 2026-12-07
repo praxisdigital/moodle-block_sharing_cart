@@ -272,7 +272,11 @@ final class asynchronous_restore_task_test extends \advanced_testcase
         self::assertSame('Source title', $DB->get_field('course_sections', 'name', ['id' => $sectionid]));
     }
 
-    /** @return array<string, array{bool}> */
+    /**
+     * Provide replacement and non-replacement restores for the second user.
+     *
+     * @return array<string, array{bool}>
+     */
     public static function replacement_contention_provider(): array {
         return ['second replaces' => [true], 'second merges without replacement' => [false]];
     }

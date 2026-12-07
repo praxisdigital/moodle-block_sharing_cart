@@ -97,7 +97,6 @@ $string['privacy:metadata:pending_restores:summary'] = 'Afventende gendannelser 
     ' Genforsøg på sletning gemmes også som opgaver, indtil oprydningen lykkes.';
 $string['privacy:metadata:pending_restores:task_id'] = 'ID for Moodles asynkrone opgave.';
 $string['privacy:metadata:pending_restores:user_id'] = 'ID for brugeren, der anmodede om gendannelsen.';
-$string['task:privacy_erasure'] = 'Genforsøg sletning af persondata i Delingskurven';
 $string['privacy:metadata:restore_outcomes:copy_state'] = 'Hvor langt Moodle nåede med at kopiere elementet.';
 $string['privacy:metadata:restore_outcomes:course_id'] = 'ID for destinationskurset.';
 $string['privacy:metadata:restore_outcomes:name'] = 'Elementets navn, som vises ved en mislykket kopiering.';
@@ -147,6 +146,7 @@ $string['settings:show_sharing_cart_basket_desc'] = 'Vis delingskurv kurven på 
     ' Hvis du skjuler kurven, kan brugerne stadig trække og slippe aktiviteter og sektioner ind i Delingskurven.';
 $string['sharing_cart:addinstance'] = 'Tilføj en ny Delingskurv blok';
 $string['sharing_cart:manual_run_task'] = 'Kør kopiering opgaver manuelt';
+$string['task:privacy_erasure'] = 'Genforsøg sletning af persondata i Delingskurven';
 $string['you_do_not_have_permission_to_configure_restores'] = 'Du har ikke tilladelse til at konfigurere gendannelser.' .
     ' Kontakt venligst din administrator, hvis du mener, dette er en fejl.';
 $string['you_may_need_to_reload_the_course_warning'] = 'Element(er) indsat. Du skal muligvis genindlæse kursussiden' .

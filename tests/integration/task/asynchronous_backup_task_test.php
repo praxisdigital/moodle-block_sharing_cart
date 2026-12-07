@@ -544,7 +544,9 @@ final class asynchronous_backup_task_test extends \advanced_testcase
         ));
     }
 
-    /** A queued erasure must block a prepared backup even before its cart row is deleted. */
+    /**
+     * A queued erasure must block a prepared backup even before its cart row is deleted.
+     */
     public function test_pending_erasure_prevents_backup_publication(): void {
         global $DB, $USER;
 
