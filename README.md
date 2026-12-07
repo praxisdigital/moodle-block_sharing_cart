@@ -65,6 +65,9 @@ Privacy and retention
   destination course. Each outcome contains the destination course ID, task ID, success state, copy state, failed item
   name (when applicable), recorded time, destination section ID, and course-refresh flag. Privacy erasure cancels the
   user's pending restores, removes their outcomes, and invalidates cached section titles for deleted archives.
+- Privacy cleanup is retried by an ad hoc task if locks or other cleanup steps are unavailable. Until that task finishes,
+  the owner cannot add or restore cart items, and running workers cannot publish new cart backups or restore outcomes.
+  The retry stores only the owner's user ID and the original user-context ID and can run after the account is deleted.
 
 ### Troubleshooting `error/missing_roles_xml_file`
 
@@ -110,7 +113,9 @@ GPL v3
 Change Log
 ----------
 
-* 5.2, release 5
+* 5.2, release 5 2026.12.07
+    * Serialize section-detail replacement across cart owners and retry privacy erasure if cleanup is contended.
+    * Restore nested cart sections without granting restore-configuration permission.
     * Keep completed backups usable when optional section titles cannot be read.
     * Handle lock timeouts and retry an initially unavailable restore queue.
 * 5.2, release 4 2026.11.11

@@ -105,6 +105,9 @@ final class outcome_repository {
             return false;
         }
         try {
+            if ((new erasure())->is_pending($userid)) {
+                return false;
+            }
             $pending = $DB->record_exists('task_adhoc', [
                 'id' => $taskid,
                 'classname' => \core\task\manager::get_canonical_class_name(

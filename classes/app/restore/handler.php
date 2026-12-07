@@ -38,6 +38,9 @@ class handler
     /** @var string Lock factory shared by backup finalization and privacy erasure. */
     private const USER_BACKUP_FINALIZATION_LOCK_FACTORY = 'block_sharing_cart_backup_finalization';
 
+    /** @var string Lock factory serializing restores into the same existing destination. */
+    private const SECTION_REPLACEMENT_LOCK_FACTORY = 'block_sharing_cart_section_replacement';
+
     /** @var basefactory $basefactory */
     private basefactory $basefactory;
 
@@ -92,6 +95,19 @@ class handler
         return \core\lock\lock_config::get_lock_factory(self::USER_QUEUE_LOCK_FACTORY)->get_lock(
             'user_' . $userid,
             $timeout
+        ) ?: null;
+    }
+
+    /**
+     * Lock an existing destination throughout restore and any replacement rollback.
+     *
+     * @param int $sectionid Destination section ID
+     * @return \core\lock\lock|null Acquired lock, or null when another restore owns it
+     */
+    public function acquire_section_replacement_lock(int $sectionid): ?\core\lock\lock {
+        return \core\lock\lock_config::get_lock_factory(self::SECTION_REPLACEMENT_LOCK_FACTORY)->get_lock(
+            'section_' . $sectionid,
+            0
         ) ?: null;
     }
 
@@ -376,6 +392,9 @@ class handler
         }
 
         try {
+            if ((new erasure())->is_pending($userid)) {
+                throw new \moodle_exception('privacy:erasurepending', 'block_sharing_cart');
+            }
             // The request may have waited while privacy erasure removed this item and its archive.
             $repository = $this->basefactory->item()->repository();
             $currentitem = $repository->get_by_id($item->get_id());

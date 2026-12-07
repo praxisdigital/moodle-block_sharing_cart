@@ -221,7 +221,8 @@ are not undone by the section-details replacement mechanism.
 
 After preflight, `section_details_replacement` snapshots the target's current
 title, description and description files (file area
-`block_sharing_cart/section_snapshot`, item id = the section) immediately before
+`block_sharing_cart/section_snapshot`, item id = the section, with a separate
+directory for each restore task) immediately before
 blanking them. This captures any edits made during preflight. Core can then fill
 the empty fields from the backup as for a new section, files included. If the
 restore fails after blanking and before the copy is confirmed complete, the task
@@ -229,6 +230,11 @@ attempts to restore those snapshotted details. Once the copy is confirmed
 complete, the snapshot is discarded rather than undoing the copied content. The
 option is not shown when inserting as a new section, where the copied values are
 used anyway.
+
+Sharing Cart serializes restores into the same existing destination from before
+format preflight until copy, rollback and cleanup finish. Contended tasks defer
+without holding a cron runner. This lock does not prevent edits or restores made
+outside Sharing Cart.
 
 ### Insert as a new section (front page)
 

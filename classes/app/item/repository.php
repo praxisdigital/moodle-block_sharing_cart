@@ -142,7 +142,7 @@ class repository extends \block_sharing_cart\app\repository
         $cminfo = \cm_info::create((object)['id' => $coursemoduleid, 'course' => $courseid], $userid);
 
         $time = time();
-        $itemid = $this->insert(
+        $itemid = $this->insert_cart_item(
             $entity = $this->basefactory->item()->entity(
                 (object)[
                     'user_id' => $userid,
@@ -179,7 +179,7 @@ class repository extends \block_sharing_cart\app\repository
         $entitytype = isset($section->itemid) ? entity::TYPE_MOD_SUBSECTION : entity::TYPE_SECTION;
 
         $time = time();
-        $itemid = $this->insert(
+        $itemid = $this->insert_cart_item(
             $entity = $this->basefactory->item()->entity(
                 (object)[
                     'user_id' => $userid,
@@ -199,6 +199,31 @@ class repository extends \block_sharing_cart\app\repository
         $entity->set_id($itemid);
 
         return $entity;
+    }
+
+    /**
+     * Serialize new root items with privacy cleanup; descendants are inserted under the backup-finalization lock.
+     *
+     * @param entity $item Cart item
+     * @return int New item ID
+     */
+    private function insert_cart_item(entity $item): int {
+        if ($item->get_parent_item_id() !== null) {
+            return $this->insert($item);
+        }
+        $userid = $item->get_user_id();
+        $lock = $this->basefactory->restore()->handler()->acquire_user_queue_lock($userid);
+        if (!$lock) {
+            throw new \moodle_exception('locktimeout');
+        }
+        try {
+            if ((new \block_sharing_cart\app\restore\erasure())->is_pending($userid)) {
+                throw new \moodle_exception('privacy:erasurepending', 'block_sharing_cart');
+            }
+            return $this->insert($item);
+        } finally {
+            $lock->release();
+        }
     }
 
     /**

@@ -70,9 +70,10 @@ final class section_details_replacement {
      *
      * @param int $courseid
      * @param int $sectionid
+     * @param int $snapshotid Restore task ID, or 0 for the legacy snapshot location
      * @return void
      */
-    public function snapshot(int $courseid, int $sectionid): void {
+    public function snapshot(int $courseid, int $sectionid, int $snapshotid = 0): void {
         $db = $this->basefactory->moodle()->db();
         $fs = get_file_storage();
         $context = \core\context\course::instance($courseid);
@@ -84,27 +85,31 @@ final class section_details_replacement {
             MUST_EXIST
         );
 
-        $this->discard($courseid, $sectionid);
-
-        $fs->create_file_from_string(
-            $this->snapshot_record($context->id, $sectionid, '/', self::SNAPSHOT_FILENAME),
-            json_encode([
-                'name' => $section->name,
-                'summary' => $section->summary,
-                'summaryformat' => $section->summaryformat,
-            ])
-        );
-
-        foreach ($fs->get_area_files($context->id, 'course', 'section', $sectionid, 'id', false) as $file) {
-            $fs->create_file_from_storedfile(
-                $this->snapshot_record(
-                    $context->id,
-                    $sectionid,
-                    self::FILES_PREFIX . $file->get_filepath(),
-                    $file->get_filename()
-                ),
-                $file
+        $this->discard($courseid, $sectionid, $snapshotid);
+        $prefix = $this->snapshot_prefix($snapshotid);
+        try {
+            $fs->create_file_from_string(
+                $this->snapshot_record($context->id, $sectionid, $prefix . '/', self::SNAPSHOT_FILENAME),
+                json_encode([
+                    'name' => $section->name,
+                    'summary' => $section->summary,
+                    'summaryformat' => $section->summaryformat,
+                ])
             );
+            foreach ($fs->get_area_files($context->id, 'course', 'section', $sectionid, 'id', false) as $file) {
+                $fs->create_file_from_storedfile(
+                    $this->snapshot_record(
+                        $context->id,
+                        $sectionid,
+                        $prefix . self::FILES_PREFIX . $file->get_filepath(),
+                        $file->get_filename()
+                    ),
+                    $file
+                );
+            }
+        } catch (\Throwable $error) {
+            $this->discard($courseid, $sectionid, $snapshotid);
+            throw $error;
         }
     }
 
@@ -113,10 +118,11 @@ final class section_details_replacement {
      *
      * @param int $courseid
      * @param int $sectionid
+     * @param int $snapshotid Restore task ID, or 0 for the legacy snapshot location
      * @return void
      */
-    public function blank(int $courseid, int $sectionid): void {
-        if (!$this->has_snapshot($courseid, $sectionid)) {
+    public function blank(int $courseid, int $sectionid, int $snapshotid = 0): void {
+        if (!$this->has_snapshot($courseid, $sectionid, $snapshotid)) {
             throw new \coding_exception('Section details cannot be cleared without a replacement snapshot.');
         }
         $db = $this->basefactory->moodle()->db();
@@ -139,19 +145,21 @@ final class section_details_replacement {
      *
      * @param int $courseid
      * @param int $sectionid
+     * @param int $snapshotid Restore task ID, or 0 for the legacy snapshot location
      * @return bool false when there is no snapshot for the section
      */
-    public function rollback(int $courseid, int $sectionid): bool {
+    public function rollback(int $courseid, int $sectionid, int $snapshotid = 0): bool {
         $db = $this->basefactory->moodle()->db();
         $fs = get_file_storage();
         $context = \core\context\course::instance($courseid);
 
+        $prefix = $this->snapshot_prefix($snapshotid);
         $snapshot = $fs->get_file(
             $context->id,
             self::COMPONENT,
             self::FILEAREA,
             $sectionid,
-            '/',
+            $prefix . '/',
             self::SNAPSHOT_FILENAME
         );
         if (!$snapshot) {
@@ -162,7 +170,7 @@ final class section_details_replacement {
 
         $fs->delete_area_files($context->id, 'course', 'section', $sectionid);
         foreach ($fs->get_area_files($context->id, self::COMPONENT, self::FILEAREA, $sectionid, 'id', false) as $file) {
-            if (!str_starts_with($file->get_filepath(), self::FILES_PREFIX . '/')) {
+            if (!str_starts_with($file->get_filepath(), $prefix . self::FILES_PREFIX . '/')) {
                 continue;
             }
             $fs->create_file_from_storedfile([
@@ -170,7 +178,7 @@ final class section_details_replacement {
                 'component' => 'course',
                 'filearea' => 'section',
                 'itemid' => $sectionid,
-                'filepath' => substr($file->get_filepath(), strlen(self::FILES_PREFIX)),
+                'filepath' => substr($file->get_filepath(), strlen($prefix . self::FILES_PREFIX)),
                 'filename' => $file->get_filename(),
             ], $file);
         }
@@ -183,7 +191,7 @@ final class section_details_replacement {
             'timemodified' => time(),
         ]);
 
-        $this->discard($courseid, $sectionid);
+        $this->discard($courseid, $sectionid, $snapshotid);
         rebuild_course_cache($courseid, true);
 
         return true;
@@ -194,15 +202,22 @@ final class section_details_replacement {
      *
      * @param int $courseid
      * @param int $sectionid
+     * @param int $snapshotid Restore task ID, or 0 for the legacy snapshot location
      * @return void
      */
-    public function discard(int $courseid, int $sectionid): void {
-        get_file_storage()->delete_area_files(
-            \core\context\course::instance($courseid)->id,
-            self::COMPONENT,
-            self::FILEAREA,
-            $sectionid
+    public function discard(int $courseid, int $sectionid, int $snapshotid = 0): void {
+        $prefix = $this->snapshot_prefix($snapshotid);
+        $files = get_file_storage()->get_area_files(
+            \core\context\course::instance($courseid)->id, self::COMPONENT, self::FILEAREA, $sectionid, 'id DESC', true
         );
+        foreach ($files as $file) {
+            $path = $file->get_filepath();
+            if (($path === $prefix . '/' && $file->get_filename() === self::SNAPSHOT_FILENAME) ||
+                ($prefix !== '' && str_starts_with($path, $prefix . '/')) ||
+                ($prefix === '' && str_starts_with($path, self::FILES_PREFIX . '/'))) {
+                $file->delete();
+            }
+        }
     }
 
     /**
@@ -210,17 +225,28 @@ final class section_details_replacement {
      *
      * @param int $courseid
      * @param int $sectionid
+     * @param int $snapshotid Restore task ID, or 0 for the legacy snapshot location
      * @return bool
      */
-    public function has_snapshot(int $courseid, int $sectionid): bool {
+    public function has_snapshot(int $courseid, int $sectionid, int $snapshotid = 0): bool {
         return get_file_storage()->file_exists(
             \core\context\course::instance($courseid)->id,
             self::COMPONENT,
             self::FILEAREA,
             $sectionid,
-            '/',
+            $this->snapshot_prefix($snapshotid) . '/',
             self::SNAPSHOT_FILENAME
         );
+    }
+
+    /**
+     * Keep each restore's files in its own directory within the destination section's file area.
+     *
+     * @param int $snapshotid Restore task ID
+     * @return string Filepath prefix without a trailing slash
+     */
+    private function snapshot_prefix(int $snapshotid): string {
+        return $snapshotid > 0 ? '/restore-' . $snapshotid : '';
     }
 
     /**

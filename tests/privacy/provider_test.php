@@ -37,6 +37,9 @@ use core_privacy\tests\provider_testcase;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 
+require_once(__DIR__ . '/../fixtures/backup_contention_lock_factory.php');
+require_once(__DIR__ . '/../fixtures/privacy_contention_lock_factory.php');
+
 /**
  * Tests discovery, export and deletion of Sharing Cart personal data.
  *
@@ -398,6 +401,172 @@ final class provider_test extends provider_testcase {
         self::assertSame([3 => 'Other section'], $cache->get($otherhash));
     }
 
+    /** A real Moodle deletion request must leave durable cleanup after backup publication lock contention. */
+    public function test_data_request_retries_erasure_after_backup_lock_timeout(): void {
+        global $CFG, $DB;
+
+        self::setAdminUser();
+        $this->expectOutputRegex('/.*/');
+        $owner = self::getDataGenerator()->create_user();
+        $context = user_context::instance($owner->id);
+        $itemid = $this->create_item($owner->id, 'Deferred deletion');
+        $this->create_backup($context, $itemid, 'deferred.mbz');
+        $pendingid = $this->queue_pending_restore($owner->id, 0, [
+            'item' => ['id' => $itemid, 'name' => 'Deferred deletion', 'type' => 'mod_page'],
+        ]);
+        $request = \tool_dataprivacy\api::create_data_request($owner->id, \tool_dataprivacy\api::DATAREQUEST_TYPE_DELETE);
+        $task = new \tool_dataprivacy\task\process_data_request_task();
+        $task->set_custom_data(['requestid' => $request->get('id')]);
+
+        $previousfactory = $CFG->lock_factory ?? null;
+        $CFG->lock_factory = \block_sharing_cart\integration\task\backup_contention_lock_factory::class;
+        $lockfactory = new \core\lock\file_lock_factory('block_sharing_cart_backup_finalization');
+        $lock = $lockfactory->get_lock('user_' . $owner->id, 0);
+        self::assertNotFalse($lock);
+        try {
+            $task->execute();
+            self::assertDebuggingCalled();
+            $processed = \tool_dataprivacy\api::get_request($request->get('id'));
+            self::assertEquals(\tool_dataprivacy\api::DATAREQUEST_STATUS_DELETED, $processed->get('status'));
+            $erasure = new \block_sharing_cart\app\restore\erasure();
+            self::assertTrue($erasure->is_pending((int)$owner->id));
+            $retry = \core\task\manager::get_adhoc_tasks(\block_sharing_cart\task\privacy_erasure_task::class);
+            self::assertCount(1, $retry);
+            self::assertNull(reset($retry)->get_userid());
+            self::assertFalse(factory::make()->restore()->outcomes()->save_if_pending_restore(
+                (int)$owner->id,
+                1,
+                (int)$pendingid,
+                false,
+                'Deferred deletion',
+                ['to_section_id' => 0, 'refresh_course' => false],
+                outcome_repository::COPY_NOT_STARTED
+            ));
+        } finally {
+            $lock->release();
+            if ($previousfactory === null) {
+                unset($CFG->lock_factory);
+            } else {
+                $CFG->lock_factory = $previousfactory;
+            }
+        }
+
+        $this->runAdhocTasks(\block_sharing_cart\task\privacy_erasure_task::class);
+        self::assertFalse($erasure->is_pending((int)$owner->id));
+        self::assertFalse($DB->record_exists(self::TABLE, ['id' => $itemid]));
+        self::assertFalse($DB->record_exists('task_adhoc', ['id' => $pendingid]));
+        self::assertEmpty(get_file_storage()->get_area_files($context->id, self::COMPONENT, self::FILEAREA));
+    }
+
+    /**
+     * Every contended erasure lock leaves a retry and prevents publishing another result.
+     *
+     * @param string $locktype Lock factory namespace
+     */
+    #[DataProvider('erasure_locks')]
+    public function test_erasure_retries_each_contended_lock(string $locktype): void {
+        global $CFG, $DB;
+
+        self::setAdminUser();
+        $owner = self::getDataGenerator()->create_user();
+        $context = user_context::instance($owner->id);
+        $itemid = $this->create_item($owner->id, 'Deferred item');
+        $this->create_backup($context, $itemid, 'deferred.mbz');
+        $pendingid = $this->queue_pending_restore($owner->id, 0, [
+            'item' => ['id' => $itemid, 'name' => 'Deferred item', 'type' => 'mod_page'],
+        ]);
+        $previousfactory = $CFG->lock_factory ?? null;
+        $CFG->lock_factory = privacy_contention_lock_factory::class;
+        $lockfactory = new \core\lock\file_lock_factory($locktype);
+        $lock = $lockfactory->get_lock('user_' . $owner->id, 0);
+        self::assertNotFalse($lock);
+        $erasure = new \block_sharing_cart\app\restore\erasure();
+        try {
+            provider::delete_data_for_all_users_in_context($context);
+            self::assertDebuggingCalled();
+            self::assertTrue($erasure->is_pending((int)$owner->id));
+            self::assertTrue($DB->record_exists(self::TABLE, ['id' => $itemid]));
+            $tasks = \core\task\manager::get_adhoc_tasks(\block_sharing_cart\task\privacy_erasure_task::class);
+            self::assertCount(1, $tasks);
+            $task = reset($tasks);
+            $attempts = $task->get_attempts_available();
+            try {
+                $task->execute();
+                self::fail('A contended erasure must stay queued for another attempt.');
+            } catch (\moodle_exception $exception) {
+                self::assertSame('locktimeout', $exception->errorcode);
+            }
+            self::assertSame($attempts + 1, $task->get_attempts_available());
+            self::assertTrue($DB->record_exists('task_adhoc', ['id' => $pendingid]));
+            if ($locktype !== 'block_sharing_cart_restore_outcomes') {
+                self::assertFalse(factory::make()->restore()->outcomes()->save_if_pending_restore(
+                    (int)$owner->id,
+                    1,
+                    $pendingid,
+                    false,
+                    'Deferred item',
+                    ['to_section_id' => 0, 'refresh_course' => false],
+                    outcome_repository::COPY_NOT_STARTED
+                ));
+            }
+        } finally {
+            $lock->release();
+            if ($previousfactory === null) {
+                unset($CFG->lock_factory);
+            } else {
+                $CFG->lock_factory = $previousfactory;
+            }
+        }
+        $this->runAdhocTasks(\block_sharing_cart\task\privacy_erasure_task::class);
+        self::assertFalse($erasure->is_pending((int)$owner->id));
+        self::assertFalse($DB->record_exists(self::TABLE, ['id' => $itemid]));
+        self::assertFalse($DB->record_exists('task_adhoc', ['id' => $pendingid]));
+        self::assertEmpty(get_file_storage()->get_area_files($context->id, self::COMPONENT, self::FILEAREA));
+    }
+
+    /** @return array<string, array{string}> */
+    public static function erasure_locks(): array {
+        return [
+            'queue' => ['block_sharing_cart_restore_queue'],
+            'backup' => ['block_sharing_cart_backup_finalization'],
+            'outcomes' => ['block_sharing_cart_restore_outcomes'],
+        ];
+    }
+
+    /** A pending retry is discoverable, exportable and prevents new cart roots until cleanup completes. */
+    public function test_pending_erasure_is_discoverable_and_blocks_new_cart_items(): void {
+        self::setAdminUser();
+        $generator = self::getDataGenerator();
+        $owner = $generator->create_user();
+        $context = user_context::instance($owner->id);
+        $course = $generator->create_course(['format' => 'topics', 'numsections' => 1]);
+        $section = get_fast_modinfo($course)->get_section_info(1);
+        $erasure = new \block_sharing_cart\app\restore\erasure();
+        $erasure->queue_retry((int)$owner->id, $context->id);
+        self::assertEquals([$context->id], provider::get_contexts_for_userid((int)$owner->id)->get_contextids());
+        $users = new userlist($context, self::COMPONENT);
+        provider::get_users_in_context($users);
+        self::assertEquals([$owner->id], $users->get_userids());
+        provider::export_user_data(new approved_contextlist($owner, self::COMPONENT, [$context->id]));
+        $export = writer::with_context($context)->get_data([get_string('pluginname', self::COMPONENT), 'pending erasure']);
+        self::assertEquals($owner->id, $export->user_id);
+        self::assertEquals($context->id, $export->context_id);
+        try {
+            factory::make()->item()->repository()->insert_section($section, (int)$owner->id, null, entity::STATUS_AWAITING_BACKUP);
+            self::fail('A new cart item must not be added while erasure is pending.');
+        } catch (\moodle_exception $exception) {
+            self::assertSame('privacy:erasurepending', $exception->errorcode);
+        }
+        $this->runAdhocTasks(\block_sharing_cart\task\privacy_erasure_task::class);
+        $item = factory::make()->item()->repository()->insert_section(
+            $section,
+            (int)$owner->id,
+            null,
+            entity::STATUS_AWAITING_BACKUP
+        );
+        self::assertGreaterThan(0, $item->get_id());
+    }
+
     /**
      * Provide the privacy deletion APIs to exercise.
      *
@@ -462,6 +631,8 @@ final class provider_test extends provider_testcase {
 
         self::assertSame([], $outcomes->get_recent((int)$owner->id, $courseid));
         self::assertSame($otheroutcomes, $outcomes->get_recent((int)$otheruser->id, $courseid));
+        self::assertEquals([$context->id], provider::get_contexts_for_userid((int)$owner->id)->get_contextids());
+        $this->runAdhocTasks(\block_sharing_cart\task\privacy_erasure_task::class);
         self::assertEmpty(provider::get_contexts_for_userid((int)$owner->id)->get_contextids());
     }
 

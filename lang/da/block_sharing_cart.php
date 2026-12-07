@@ -82,18 +82,22 @@ $string['old_version_module_info'] = 'Dette element blev backup\'et med en tidli
 $string['old_version_section_info'] = 'Denne sektion blev backup\'et med en tidligere version.';
 $string['original_course'] = 'Originalt kursus:';
 $string['pluginname'] = 'Delingskurv';
+$string['privacy:erasurepending'] = 'Din delingskurv er ikke tilgængelig, mens persondata slettes. Prøv igen senere.';
 $string['privacy:metadata:core_files'] = 'Delingskurven gemmer sikkerhedskopier i kurvejerens brugerkontekst.' .
     ' Sikkerhedskopier eksporteres ikke ved anmodninger om persondata, da de kan indeholde data om andre brugere.';
 $string['privacy:metadata:pending_restores:customdata'] =
     'Opgavens data indeholder et øjebliksbillede af elementet i delingskurven' .
     ' og gendannelsesindstillingerne.' .
-    ' Eksporten indeholder kun opgave-ID, destinationskursus-ID, element-ID, navn, type og planlagt tidspunkt.';
+    ' Eksporten indeholder kun opgave-ID, destinationskursus-ID, element-ID, navn, type og planlagt tidspunkt.' .
+    ' En genforsøgt sletning indeholder brugerens ID og den oprindelige konteksts ID.';
 $string['privacy:metadata:pending_restores:scheduled_time'] = 'Hvornår Moodle er planlagt til at køre gendannelsen.';
 $string['privacy:metadata:pending_restores:summary'] = 'Afventende gendannelser fra Delingskurven gemmes som asynkrone' .
     ' Moodle-opgaver.' .
-    ' Identificerende metadata medtages i eksporten, men ikke de rå opgavedata.';
+    ' Identificerende metadata medtages i eksporten, men ikke de rå opgavedata.' .
+    ' Genforsøg på sletning gemmes også som opgaver, indtil oprydningen lykkes.';
 $string['privacy:metadata:pending_restores:task_id'] = 'ID for Moodles asynkrone opgave.';
 $string['privacy:metadata:pending_restores:user_id'] = 'ID for brugeren, der anmodede om gendannelsen.';
+$string['task:privacy_erasure'] = 'Genforsøg sletning af persondata i Delingskurven';
 $string['privacy:metadata:restore_outcomes:copy_state'] = 'Hvor langt Moodle nåede med at kopiere elementet.';
 $string['privacy:metadata:restore_outcomes:course_id'] = 'ID for destinationskurset.';
 $string['privacy:metadata:restore_outcomes:name'] = 'Elementets navn, som vises ved en mislykket kopiering.';

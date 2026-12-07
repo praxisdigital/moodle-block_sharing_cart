@@ -96,7 +96,8 @@ class provider implements
         $restore = \block_sharing_cart\app\factory::make()->restore();
         if (
             $contextlist->count() === 0 &&
-            ($restore->outcomes()->has_user_outcomes($userid) || $restore->handler()->has_user_pending_restores($userid))
+            ($restore->outcomes()->has_user_outcomes($userid) || $restore->handler()->has_user_pending_restores($userid) ||
+                (new \block_sharing_cart\app\restore\erasure())->is_pending($userid))
         ) {
             $contextlist->add_user_context($userid);
         }
@@ -180,6 +181,12 @@ class provider implements
                 'scheduled_time' => transform::datetime($restore['scheduled_time']),
             ]);
         }
+        if ((new \block_sharing_cart\app\restore\erasure())->is_pending($userid)) {
+            $writer->export_data([...$contextpath, 'pending erasure'], (object)[
+                'user_id' => $userid,
+                'context_id' => (int)$context->id,
+            ]);
+        }
     }
 
     /**
@@ -189,55 +196,29 @@ class provider implements
      * @return void
      */
     public static function delete_data_for_all_users_in_context(\context $context): void {
-        global $DB;
-
         // Only delete data for a user context.
         if ($context->contextlevel !== CONTEXT_USER) {
             return;
         }
 
+        $erasure = new \block_sharing_cart\app\restore\erasure();
         $userid = (int)$context->instanceid;
-        $restore = \block_sharing_cart\app\factory::make()->restore();
-        $restorehandler = $restore->handler();
-        $queuelock = $restorehandler->acquire_user_queue_lock($userid);
-        if (!$queuelock) {
-            throw new \moodle_exception('locktimeout');
-        }
+        // A running retry must not finish before this immediate cleanup has stopped.
+        $cleanuplock = $erasure->acquire_cleanup_lock($userid);
         try {
-            // Backup finalization is short and shares this lock, but active restore workers do not hold it.
-            $backuplock = $restorehandler->acquire_user_backup_finalization_lock($userid);
-            if (!$backuplock) {
-                throw new \moodle_exception('locktimeout');
+            // Persist intent before waiting for any lock. Moodle may mark the request complete even if a provider throws.
+            $erasure->queue_retry($userid, (int)$context->id);
+            if (!$cleanuplock) {
+                return;
             }
+            // The queued task repeats this idempotently and remains the publication barrier until it finishes.
             try {
-                // Cancel task rows and erase outcomes under the same short lock used by outcome publication.
-                $restore->outcomes()->delete_for_user(
-                    $userid,
-                    static function () use ($restorehandler, $userid): void {
-                        $restorehandler->delete_user_pending_restores($userid);
-                    }
-                );
-
-                $filestorage = get_file_storage();
-                $backupfiles = $filestorage->get_area_files(
-                    $context->id,
-                    'block_sharing_cart',
-                    'backup',
-                    false,
-                    'id ASC',
-                    false
-                );
-                $backuphandler = \block_sharing_cart\app\factory::make()->backup()->handler();
-                foreach ($backupfiles as $backupfile) {
-                    $backuphandler->invalidate_cached_section_custom_names($backupfile);
-                }
-                $filestorage->delete_area_files($context->id, 'block_sharing_cart', 'backup');
-                $DB->delete_records('block_sharing_cart_items', ['user_id' => $userid]);
-            } finally {
-                $backuplock->release();
+                $erasure->delete($userid, (int)$context->id);
+            } catch (\Throwable $error) {
+                debugging('Sharing Cart erasure queued for retry: ' . $error->getMessage(), DEBUG_DEVELOPER);
             }
         } finally {
-            $queuelock->release();
+            $cleanuplock?->release();
         }
     }
 
@@ -281,7 +262,8 @@ class provider implements
             !$DB->record_exists('block_sharing_cart_items', ['user_id' => $context->instanceid]) &&
             get_file_storage()->is_area_empty($context->id, 'block_sharing_cart', 'backup') &&
             !$restore->outcomes()->has_user_outcomes((int)$context->instanceid) &&
-            !$restore->handler()->has_user_pending_restores((int)$context->instanceid)
+            !$restore->handler()->has_user_pending_restores((int)$context->instanceid) &&
+            !(new \block_sharing_cart\app\restore\erasure())->is_pending((int)$context->instanceid)
         ) {
             return;
         }

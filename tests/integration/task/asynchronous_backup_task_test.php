@@ -544,6 +544,41 @@ final class asynchronous_backup_task_test extends \advanced_testcase
         ));
     }
 
+    /** A queued erasure must block a prepared backup even before its cart row is deleted. */
+    public function test_pending_erasure_prevents_backup_publication(): void {
+        global $DB, $USER;
+
+        self::setAdminUser();
+        $this->expectOutputRegex('/.*/');
+        $generator = self::getDataGenerator();
+        $course = $generator->create_course();
+        $section = $this->create_section($course->id, ['name' => 'Pending erasure']);
+        $generator->create_module('page', ['course' => $course->id, 'section' => $section->section, 'name' => 'Page']);
+        $item = $this->factory->item()->repository()->insert_section(
+            $section,
+            (int)$USER->id,
+            null,
+            entity::STATUS_AWAITING_BACKUP
+        );
+        $this->factory->backup()->handler()->backup_section(
+            $section,
+            $item,
+            ['users' => false, 'anonymize' => false]
+        );
+        $context = \core\context\user::instance((int)$USER->id);
+        (new \block_sharing_cart\app\restore\erasure())->queue_retry((int)$USER->id, $context->id);
+        $this->runAdhocTasks(asynchronous_backup_task::class);
+
+        self::assertTrue($DB->record_exists('block_sharing_cart_items', ['id' => $item->get_id()]));
+        self::assertEmpty(get_file_storage()->get_area_files($context->id, 'block_sharing_cart', 'backup', false, 'id', false));
+        self::assertNotEquals(
+            entity::STATUS_BACKEDUP,
+            $this->factory->item()->repository()->get_by_id($item->get_id())->get_status()
+        );
+        $this->runAdhocTasks(\block_sharing_cart\task\privacy_erasure_task::class);
+        self::assertFalse($DB->record_exists('block_sharing_cart_items', ['id' => $item->get_id()]));
+    }
+
     /**
      * A failure reading optional titles must not prevent a completed archive from becoming ready.
      */

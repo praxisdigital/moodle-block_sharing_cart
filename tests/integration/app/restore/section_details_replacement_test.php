@@ -83,4 +83,27 @@ final class section_details_replacement_test extends \advanced_testcase {
         $this->expectExceptionMessage('Section details cannot be cleared without a replacement snapshot.');
         factory::make()->restore()->section_details_replacement()->blank((int)$course->id, $sectionid);
     }
+
+    /** One restore must not replace or discard another restore's rollback data. */
+    public function test_snapshots_are_isolated_by_restore_task(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        self::setAdminUser();
+        $course = self::getDataGenerator()->create_course(['format' => 'topics', 'numsections' => 1]);
+        $sectionid = (int)$DB->get_field('course_sections', 'id', ['course' => $course->id, 'section' => 1], MUST_EXIST);
+        $DB->set_field('course_sections', 'name', 'First title', ['id' => $sectionid]);
+        $replacement = factory::make()->restore()->section_details_replacement();
+        $replacement->snapshot((int)$course->id, $sectionid, 101);
+        $DB->set_field('course_sections', 'name', 'Second title', ['id' => $sectionid]);
+        $replacement->snapshot((int)$course->id, $sectionid, 202);
+
+        self::assertTrue($replacement->has_snapshot((int)$course->id, $sectionid, 101));
+        self::assertTrue($replacement->has_snapshot((int)$course->id, $sectionid, 202));
+        $replacement->discard((int)$course->id, $sectionid, 202);
+        self::assertTrue($replacement->has_snapshot((int)$course->id, $sectionid, 101));
+        self::assertFalse($replacement->has_snapshot((int)$course->id, $sectionid, 202));
+        self::assertTrue($replacement->rollback((int)$course->id, $sectionid, 101));
+        self::assertSame('First title', $DB->get_field('course_sections', 'name', ['id' => $sectionid]));
+    }
 }

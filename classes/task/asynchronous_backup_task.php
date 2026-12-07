@@ -339,6 +339,10 @@ class asynchronous_backup_task extends \core\task\adhoc_task {
 
             try {
                 // Erasure may have removed the item while this backup was running; never recreate its archive.
+                if ((new \block_sharing_cart\app\restore\erasure())->is_pending($userid)) {
+                    $this->output('Cart erasure is pending; discarding the backup.');
+                    return;
+                }
                 $rootitem = $repository->get_by_id($itemid);
                 if (!$rootitem || $rootitem->get_user_id() !== $userid) {
                     $this->output('Cart item was erased before archive finalization; discarding the backup.');

@@ -449,7 +449,7 @@ final class section_planner {
                 $selectedexplicitly = $moduleexplicitlyselected($oldmoduleid);
                 if ($selectedexplicitly && !$task->get_setting('included')->get_value()) {
                     // A checked item can have been disabled by a dependency on an excluded section or delegated section.
-                    $task->get_setting('included')->set_value(true);
+                    selection::apply_inclusion($task->get_setting('included'), true);
                 }
 
                 if ($plan->selective) {
@@ -462,19 +462,19 @@ final class section_planner {
 
                     if ($nearestincludedsectionid === null) {
                         // The activity is not in the copied section tree.
-                        $task->get_setting('included')->set_value(false);
+                        selection::apply_inclusion($task->get_setting('included'), false);
                         continue;
                     }
 
                     if (!$isincluded($oldsectionid)) {
                         if (!$selectedexplicitly) {
                             // Only explicitly selected modules can be moved out of an excluded section.
-                            $task->get_setting('included')->set_value(false);
+                            selection::apply_inclusion($task->get_setting('included'), false);
                             continue;
                         }
 
                         // Excluding an ancestor section can disable a selected activity through core task dependencies.
-                        $task->get_setting('included')->set_value(true);
+                        selection::apply_inclusion($task->get_setting('included'), true);
 
                         // The user explicitly selected an activity under an excluded section; flatten it into the
                         // nearest included section rather than dropping it or restoring its excluded ancestors.
@@ -509,21 +509,7 @@ final class section_planner {
                 // Its owner module is placed in the target; unrelated regular section details must not be merged.
                 $included = $oldsectionid === $plan->rootoldsectionid;
                 $setting = $task->get_setting('included');
-                if (
-                    !$included && $setting->get_value() &&
-                    $setting->get_status() === \base_setting::LOCKED_BY_PERMISSION
-                ) {
-                    // This is an archive wrapper, not part of the cart item the user is restoring.
-                    // Moodle locks configuration, but excluding the wrapper enforces the cart item's scope.
-                    $setting->set_status(\base_setting::NOT_LOCKED);
-                    try {
-                        $setting->set_value(false);
-                    } finally {
-                        $setting->set_status(\base_setting::LOCKED_BY_PERMISSION);
-                    }
-                } else if ((bool)$setting->get_value() !== $included) {
-                    $setting->set_value($included);
-                }
+                selection::apply_inclusion($setting, $included);
                 continue;
             }
 
@@ -536,14 +522,14 @@ final class section_planner {
                     if (!$included) {
                         mtrace("...Excluding delegated section (id: $oldsectionid)");
                     }
-                    $setting->set_value($included);
+                    selection::apply_inclusion($setting, $included);
                 }
                 continue;
             }
 
             if ($plan->rootomitted && $oldsectionid === $plan->rootoldsectionid) {
                 mtrace("...Excluding empty structural root section (id: $oldsectionid)");
-                $task->get_setting('included')->set_value(false);
+                selection::apply_inclusion($task->get_setting('included'), false);
                 continue;
             }
 
@@ -556,7 +542,7 @@ final class section_planner {
                 $this->rewrite_xml_number($sectionxmlpath, 'number', $targetnumber);
             } else {
                 mtrace("...Excluding section (id: $oldsectionid)");
-                $task->get_setting('included')->set_value(false);
+                selection::apply_inclusion($task->get_setting('included'), false);
             }
         }
 
@@ -569,7 +555,7 @@ final class section_planner {
                     $included = $moduleexplicitlyselected($oldmoduleid);
                     $setting = $task->get_setting('included');
                     if ((bool)$setting->get_value() !== $included) {
-                        $setting->set_value($included);
+                        selection::apply_inclusion($setting, $included);
                     }
                 }
                 $userinfo = $task->get_setting('userinfo');

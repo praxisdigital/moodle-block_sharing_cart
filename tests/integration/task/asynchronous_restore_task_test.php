@@ -197,6 +197,87 @@ final class asynchronous_restore_task_test extends \advanced_testcase
     }
 
     /**
+     * Restores by two owners must not overlap while one has blanked the destination.
+     *
+     * @param bool $secondreplaces Whether the second restore also replaces section details
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('replacement_contention_provider')]
+    public function test_section_replacement_contention_between_two_users(bool $secondreplaces): void {
+        global $CFG, $DB;
+
+        $this->preventResetByRollback();
+        $generator = self::getDataGenerator();
+        $source = $this->create_course(1, [1 => 'Source title']);
+        $this->add_page($source, 1, 'Copied page');
+        $target = $this->create_course(1, [1 => 'Original title']);
+        $sectionid = (int)$target->sections[1]->id;
+        $roleid = (int)$DB->get_field('role', 'id', ['shortname' => 'editingteacher'], MUST_EXIST);
+        $users = [$generator->create_user(), $generator->create_user()];
+        $tasks = [];
+        foreach ($users as $index => $user) {
+            $generator->enrol_user($user->id, $source->id, $roleid);
+            $generator->enrol_user($user->id, $target->id, $roleid);
+            self::setUser($user);
+            $itemid = $this->copy_section_to_cart((int)$source->sections[1]->id);
+            self::assertTrue(item_into_section::execute(
+                $itemid,
+                $sectionid,
+                [],
+                replacesectiondetails: $index === 0 || $secondreplaces
+            ));
+            foreach (\core\task\manager::get_adhoc_tasks(asynchronous_restore_task::class) as $task) {
+                if ((int)$task->get_userid() === (int)$user->id) {
+                    $tasks[] = $task;
+                }
+            }
+        }
+        self::assertCount(2, $tasks);
+        $firstid = (int)$tasks[0]->get_id();
+        $secondid = (int)$tasks[1]->get_id();
+        $oldlockfactory = $CFG->lock_factory ?? null;
+        $CFG->lock_factory = restore_contention_lock_factory::class;
+        $handler = $this->factory->restore()->handler();
+        $lock = $handler->acquire_section_replacement_lock($sectionid);
+        self::assertNotNull($lock);
+        $replacement = $this->factory->restore()->section_details_replacement();
+        try {
+            // Model the first worker between blanking and rollback while the second worker actually runs.
+            $replacement->snapshot((int)$target->id, $sectionid, $firstid);
+            $replacement->blank((int)$target->id, $sectionid, $firstid);
+            $second = \core\task\manager::get_adhoc_task($secondid);
+            self::assertNotNull($second);
+            \core\cron::run_inner_adhoc_task($second);
+            self::assertTrue($DB->record_exists('task_adhoc', ['id' => $secondid]));
+            self::assertTrue($replacement->has_snapshot((int)$target->id, $sectionid, $firstid));
+            self::assertFalse($replacement->has_snapshot((int)$target->id, $sectionid, $secondid));
+            self::assertFalse($DB->record_exists('page', ['course' => $target->id, 'name' => 'Copied page']));
+            self::assertTrue($replacement->rollback((int)$target->id, $sectionid, $firstid));
+            self::assertSame('Original title', $DB->get_field('course_sections', 'name', ['id' => $sectionid]));
+        } finally {
+            $lock->release();
+            if ($oldlockfactory === null) {
+                unset($CFG->lock_factory);
+            } else {
+                $CFG->lock_factory = $oldlockfactory;
+            }
+        }
+
+        foreach ([$firstid, $secondid] as $taskid) {
+            $task = \core\task\manager::get_adhoc_task($taskid);
+            self::assertNotNull($task);
+            \core\cron::run_inner_adhoc_task($task);
+            self::assertFalse($DB->record_exists('task_adhoc', ['id' => $taskid]));
+        }
+        self::assertSame(2, $DB->count_records('page', ['course' => $target->id, 'name' => 'Copied page']));
+        self::assertSame('Source title', $DB->get_field('course_sections', 'name', ['id' => $sectionid]));
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function replacement_contention_provider(): array {
+        return ['second replaces' => [true], 'second merges without replacement' => [false]];
+    }
+
+    /**
      * Verify that a missing archive leaves a failure result after cron drops the queue row.
      */
     public function test_missing_archive_leaves_a_failure_outcome(): void {
@@ -265,6 +346,11 @@ final class asynchronous_restore_task_test extends \advanced_testcase
 
         self::assertFalse($DB->record_exists('page', ['course' => $target->id, 'name' => 'Erased pending page']));
         self::assertSame([], $this->factory->restore()->outcomes()->get_recent((int)$USER->id, (int)$target->id));
+        self::assertEquals(
+            [$usercontext->id],
+            \block_sharing_cart\privacy\provider::get_contexts_for_userid((int)$USER->id)->get_contextids()
+        );
+        $this->runAdhocTasks(\block_sharing_cart\task\privacy_erasure_task::class);
         self::assertEmpty(\block_sharing_cart\privacy\provider::get_contexts_for_userid((int)$USER->id)->get_contextids());
     }
 
@@ -1748,8 +1834,14 @@ final class asynchronous_restore_task_test extends \advanced_testcase
             before_sections_restored::class,
             static function (before_sections_restored $hook) use (&$hookreplacement, &$snapshotseen, &$hooktargetname): void {
                 $hookreplacement = $hook->replacesectiondetails;
-                $snapshotseen = factory::make()->restore()->section_details_replacement()
-                    ->has_snapshot($hook->courseid, $hook->targetsectionid);
+                $snapshotseen = !empty(get_file_storage()->get_area_files(
+                    \core\context\course::instance($hook->courseid)->id,
+                    'block_sharing_cart',
+                    'section_snapshot',
+                    $hook->targetsectionid,
+                    'id',
+                    false
+                ));
                 $hooktargetname = factory::make()->moodle()->db()->get_field('course_sections', 'name', [
                     'id' => $hook->targetsectionid,
                 ]);
@@ -1764,7 +1856,14 @@ final class asynchronous_restore_task_test extends \advanced_testcase
         self::assertSame('Copied', $section->name);
         self::assertStringContainsString('Copied summary', $section->summary);
         self::assertFalse($this->section_file_exists($target->id, $targetsectionid, 'old.txt'));
-        self::assertFalse($this->factory->restore()->section_details_replacement()->has_snapshot($target->id, $targetsectionid));
+        self::assertEmpty(get_file_storage()->get_area_files(
+            \core\context\course::instance($target->id)->id,
+            'block_sharing_cart',
+            'section_snapshot',
+            $targetsectionid,
+            'id',
+            false
+        ));
         self::assertSame(['Page copied'], $this->module_names($targetsectionid));
     }
 
@@ -1786,8 +1885,14 @@ final class asynchronous_restore_task_test extends \advanced_testcase
             before_sections_restored::class,
             static function (before_sections_restored $hook) use ($DB, &$hookreplacement, &$snapshotseen): void {
                 $hookreplacement = $hook->replacesectiondetails;
-                $snapshotseen = factory::make()->restore()->section_details_replacement()
-                    ->has_snapshot($hook->courseid, $hook->targetsectionid);
+                $snapshotseen = !empty(get_file_storage()->get_area_files(
+                    \core\context\course::instance($hook->courseid)->id,
+                    'block_sharing_cart',
+                    'section_snapshot',
+                    $hook->targetsectionid,
+                    'id',
+                    false
+                ));
                 $DB->update_record('course_sections', (object)[
                     'id' => $hook->targetsectionid,
                     'name' => 'Edited target',
@@ -1806,7 +1911,14 @@ final class asynchronous_restore_task_test extends \advanced_testcase
         self::assertSame('Edited target', $section->name);
         self::assertSame('<p>Edited target summary</p>', $section->summary);
         self::assertTrue($this->section_file_exists($target->id, $targetsectionid, 'keep.txt'));
-        self::assertFalse($this->factory->restore()->section_details_replacement()->has_snapshot($target->id, $targetsectionid));
+        self::assertEmpty(get_file_storage()->get_area_files(
+            \core\context\course::instance($target->id)->id,
+            'block_sharing_cart',
+            'section_snapshot',
+            $targetsectionid,
+            'id',
+            false
+        ));
         self::assertFalse($DB->record_exists('course_modules', ['course' => $target->id]));
     }
 
@@ -1888,7 +2000,11 @@ final class asynchronous_restore_task_test extends \advanced_testcase
         self::assertSame((int)FORMAT_PLAIN, (int)$section->summaryformat);
         self::assertTrue($this->section_file_exists($target->id, $targetsectionid, 'edited.txt'));
         self::assertFalse($this->section_file_exists($target->id, $targetsectionid, 'old.txt'));
-        self::assertFalse($this->factory->restore()->section_details_replacement()->has_snapshot($target->id, $targetsectionid));
+        self::assertFalse($this->factory->restore()->section_details_replacement()->has_snapshot(
+            $target->id,
+            $targetsectionid,
+            $taskid
+        ));
     }
 
     public function test_insert_as_new_top_level_section(): void {

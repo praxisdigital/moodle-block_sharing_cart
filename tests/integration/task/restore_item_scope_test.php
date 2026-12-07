@@ -257,6 +257,69 @@ final class restore_item_scope_test extends \advanced_testcase {
     }
 
     /**
+     * A nested custom section may be copied from its shared archive without restore configuration permission.
+     */
+    public function test_nested_custom_section_restore_excludes_locked_archive_siblings(): void {
+        global $DB;
+
+        [$source, $rootid] = $this->course('Source root', 3);
+        $this->activity($source, $rootid, 'Unrelated root page');
+        $this->nested_children($source, $rootid);
+        [$target, $targetid] = $this->course('Target root');
+
+        $generator = self::getDataGenerator();
+        $teacher = $generator->create_user();
+        $roleid = (int)$DB->get_field('role', 'id', ['shortname' => 'editingteacher'], MUST_EXIST);
+        $generator->enrol_user($teacher->id, $source->id, $roleid);
+        $generator->enrol_user($teacher->id, $target->id, $roleid);
+        $targetcontext = \core\context\course::instance($target->id);
+        assign_capability('moodle/restore:configure', CAP_PREVENT, $roleid, $targetcontext->id);
+        self::setUser($teacher);
+        self::assertFalse(has_capability('moodle/restore:configure', $targetcontext));
+        self::assertTrue(has_capability('moodle/restore:restorecourse', $targetcontext));
+
+        $backup = section_into_sharing_cart::execute($rootid, ['users' => false, 'anonymize' => false]);
+        $this->runAdhocTasks(asynchronous_backup_task::class);
+        $repository = factory::make()->item()->repository();
+        $grandchildid = (int)$DB->get_field('course_sections', 'id', ['course' => $source->id, 'section' => 3], MUST_EXIST);
+        $chosen = null;
+        foreach ($repository->get_recursively_by_parent_id((int)$backup->id) as $item) {
+            if ($item->is_section() && $item->get_old_instance_id() === $grandchildid) {
+                $chosen = $item;
+            }
+        }
+        self::assertNotNull($chosen);
+
+        $root = $repository->get_by_id((int)$backup->id);
+        $controller = factory::make()->restore()->restore_controller(
+            $repository->get_stored_file_by_item($root),
+            (int)$target->id,
+            (int)$teacher->id
+        );
+        try {
+            $lockedsections = 0;
+            foreach ($controller->get_plan()->get_tasks() as $task) {
+                if ($task instanceof \restore_section_task &&
+                    $task->get_setting('included')->get_status() === \base_setting::LOCKED_BY_PERMISSION) {
+                    $lockedsections++;
+                }
+            }
+            self::assertGreaterThan(1, $lockedsections);
+        } finally {
+            $controller->destroy();
+        }
+
+        self::assertTrue(item_into_section::execute($chosen->get_id(), $targetid, []));
+        $this->runAdhocTasks(asynchronous_restore_task::class);
+        self::assertStringNotContainsString('Exception thrown during restore execution', $this->getActualOutputForAssertion());
+        self::assertTrue($DB->record_exists('page', ['course' => $target->id, 'name' => 'Grandchild page']));
+        self::assertFalse($DB->record_exists('page', ['course' => $target->id, 'name' => 'Unrelated root page']));
+        self::assertFalse($DB->record_exists('page', ['course' => $target->id, 'name' => 'Unrelated custom page']));
+        self::assertSame(1, $DB->count_records('course_modules', ['course' => $target->id]));
+        self::assertFalse(has_capability('moodle/restore:configure', $targetcontext));
+    }
+
+    /**
      * A permission-locked unrelated activity must not leak from a subsection's shared archive.
      */
     public function test_subsection_restore_omits_permission_locked_sibling_without_configure_capability(): void {

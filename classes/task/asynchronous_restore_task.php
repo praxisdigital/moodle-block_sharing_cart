@@ -20,6 +20,7 @@ use async_helper;
 use block_sharing_cart\app\factory as basefactory;
 use block_sharing_cart\app\restore\outcome_repository;
 use block_sharing_cart\app\restore\section_plan;
+use block_sharing_cart\app\restore\selection;
 use block_sharing_cart\hook\restore\after_sections_restored;
 use block_sharing_cart\hook\restore\before_sections_restored;
 
@@ -84,28 +85,48 @@ class asynchronous_restore_task extends \core\task\adhoc_task
         // A waiting restore must not occupy a cron runner while another restore owns this user's lock.
         $lock = $restorehandler->acquire_user_lifecycle_lock($userid, 0);
         if (!$lock) {
-            // Both the soft-retry and older failure paths decrement attempts. Contention is not an attempt.
-            $this->set_attempts_available($this->get_attempts_available() + 1);
-            if (method_exists($this, 'set_soft_retry_delay')) {
-                $this->set_soft_retry_delay(60);
-                return;
-            }
-            // Older Moodle versions do not support soft retries; preserve the task using their failure path.
-            $this->set_fail_delay(0);
-            throw new \moodle_exception('locktimeout');
+            $this->defer_for_contention();
+            return;
         }
 
         try {
             // Privacy erasure may have removed a queued row after Moodle loaded this task object.
-            if (!$restorehandler->is_pending_restore((int)$this->get_id(), $userid)) {
+            if ((new \block_sharing_cart\app\restore\erasure())->is_pending($userid) ||
+                !$restorehandler->is_pending_restore((int)$this->get_id(), $userid)) {
                 mtrace('Sharing cart restore task was cancelled before execution.');
                 return;
             }
 
-            $this->execute_with_lifecycle_lock($factory, $customdata, $courseid, $userid);
+            $settings = $customdata->backup_settings ?? (object)[];
+            $sectionid = (int)($settings->move_to_section_id ?? 0);
+            $replacementlock = null;
+            // Even a non-replacement restore can write into a destination while its details are temporarily blank.
+            if ($sectionid > 0 && empty($settings->insert_after_section_id)) {
+                $replacementlock = $restorehandler->acquire_section_replacement_lock($sectionid);
+                if (!$replacementlock) {
+                    $this->defer_for_contention();
+                    return;
+                }
+            }
+            try {
+                $this->execute_with_lifecycle_lock($factory, $customdata, $courseid, $userid);
+            } finally {
+                $replacementlock?->release();
+            }
         } finally {
             $lock->release();
         }
+    }
+
+    /** Release the cron runner without counting lock contention as a failed restore. */
+    private function defer_for_contention(): void {
+        $this->set_attempts_available($this->get_attempts_available() + 1);
+        if (method_exists($this, 'set_soft_retry_delay')) {
+            $this->set_soft_retry_delay(60);
+            return;
+        }
+        $this->set_fail_delay(0);
+        throw new \moodle_exception('locktimeout');
     }
 
     /**
@@ -179,7 +200,8 @@ class asynchronous_restore_task extends \core\task\adhoc_task
                 $this->before_restore_finished_hook($rc, $backupfile);
 
                 // Erasure can cancel the queue row while the preflight hook is preparing the destination.
-                if (!$restorehandler->is_pending_restore((int)$this->get_id(), $userid)) {
+                if ((new \block_sharing_cart\app\restore\erasure())->is_pending($userid) ||
+                    !$restorehandler->is_pending_restore((int)$this->get_id(), $userid)) {
                     mtrace('Sharing cart restore task was cancelled during preflight.');
                     $this->cleanup_cancelled_preflight($rc, $courseid);
                     return;
@@ -627,11 +649,11 @@ class asynchronous_restore_task extends \core\task\adhoc_task
         mtrace("...Preparing replacement of the title and description of section (id: $sectionid)");
 
         $replacement = $this->factory()->restore()->section_details_replacement();
-        $replacement->snapshot($courseid, $sectionid);
+        $replacement->snapshot($courseid, $sectionid, (int)$this->get_id());
         $this->replacedsectionid = $sectionid;
         // Set this before the first write, since blanking can itself fail partway through.
         $this->sectionblankingstarted = true;
-        $replacement->blank($courseid, $sectionid);
+        $replacement->blank($courseid, $sectionid, (int)$this->get_id());
     }
 
     /**
@@ -647,7 +669,8 @@ class asynchronous_restore_task extends \core\task\adhoc_task
 
         $this->factory()->restore()->section_details_replacement()->discard(
             (int)$restorecontroller->get_courseid(),
-            $this->replacedsectionid
+            $this->replacedsectionid,
+            (int)$this->get_id()
         );
         $this->replacedsectionid = 0;
         $this->sectionblankingstarted = false;
@@ -668,7 +691,8 @@ class asynchronous_restore_task extends \core\task\adhoc_task
             mtrace("Restore failed, putting back the title and description of section (id: {$this->replacedsectionid})...");
             $this->factory()->restore()->section_details_replacement()->rollback(
                 (int)$restorecontroller->get_courseid(),
-                $this->replacedsectionid
+                $this->replacedsectionid,
+                (int)$this->get_id()
             );
         } catch (\Exception $e) {
             mtrace('Could not put back the section details: ' . $e->getMessage());
@@ -698,20 +722,7 @@ class asynchronous_restore_task extends \core\task\adhoc_task
                 mtrace(
                     '...' . ($includeactivity ? "Including activity: (id: $cmid)" : "Excluding activity: (id: $cmid)")
                 );
-                $setting = $task->get_setting('included');
-                if ((bool)$setting->get_value() !== $includeactivity) {
-                    if ($setting->get_status() === \base_setting::LOCKED_BY_PERMISSION) {
-                        // This scope is derived by the server from the cart item, not chosen in the restore UI.
-                        $setting->set_status(\base_setting::NOT_LOCKED);
-                        try {
-                            $setting->set_value($includeactivity);
-                        } finally {
-                            $setting->set_status(\base_setting::LOCKED_BY_PERMISSION);
-                        }
-                    } else {
-                        $setting->set_value($includeactivity);
-                    }
-                }
+                selection::apply_inclusion($task->get_setting('included'), $includeactivity);
             }
         }
     }

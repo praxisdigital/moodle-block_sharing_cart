@@ -45,6 +45,31 @@ final class selection {
     }
 
     /**
+     * Apply the validated cart scope to a core inclusion setting, preserving its original lock.
+     *
+     * Permission locks prevent users configuring a restore, but must not prevent excluding content outside the
+     * selected cart item. Configuration locks and all other settings remain under Moodle's control.
+     *
+     * @param \base_setting $setting Activity or section inclusion setting
+     * @param bool $included Whether the server-derived scope includes the item
+     */
+    public static function apply_inclusion(\base_setting $setting, bool $included): void {
+        if ((bool)$setting->get_value() === $included) {
+            return;
+        }
+        if ($setting->get_status() !== \base_setting::LOCKED_BY_PERMISSION) {
+            $setting->set_value($included);
+            return;
+        }
+        $setting->set_status(\base_setting::NOT_LOCKED);
+        try {
+            $setting->set_value($included);
+        } finally {
+            $setting->set_status(\base_setting::LOCKED_BY_PERMISSION);
+        }
+    }
+
+    /**
      * Normalize ID lists without expanding the legacy include-all sentinel.
      *
      * @param array $settings Restore settings
