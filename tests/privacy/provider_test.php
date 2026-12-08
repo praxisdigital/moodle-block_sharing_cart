@@ -758,6 +758,66 @@ final class provider_test extends provider_testcase {
     }
 
     /**
+     * An exhausted retry must not block recovery or keep the owner's cart locked.
+     */
+    public function test_scheduled_reconciliation_recovers_exhausted_retry(): void {
+        global $DB;
+
+        self::setAdminUser();
+        $clock = $this->mock_clock_with_frozen();
+        $generator = self::getDataGenerator();
+        $owner = $generator->create_user();
+        $context = user_context::instance($owner->id);
+        $itemid = $this->create_item($owner->id, 'Pending erasure');
+        $erasure = new \block_sharing_cart\app\restore\erasure();
+        $erasure->queue_retry((int)$owner->id, $context->id);
+        $classname = \block_sharing_cart\task\privacy_erasure_task::class;
+        $tasks = \core\task\manager::get_adhoc_tasks($classname);
+        $original = reset($tasks);
+        $originalid = (int)$original->get_id();
+        $data = $original->get_custom_data();
+        $DB->update_record('task_adhoc', (object)[
+            'id' => $originalid,
+            'attemptsavailable' => 1,
+            'timestarted' => $clock->time() - HOURSECS,
+        ]);
+        $this->expectOutputRegex('/Marking orphaned adhoc task/');
+        \core\task\manager::cleanup_metadata();
+        $exhausted = $DB->get_record('task_adhoc', ['id' => $originalid], '*', MUST_EXIST);
+        self::assertSame(0, (int)$exhausted->attemptsavailable);
+        self::assertNull($exhausted->timestarted);
+        $clock->bump((int)$exhausted->faildelay + 1);
+        self::assertNull(\core\task\manager::get_next_adhoc_task($clock->time(), false, $classname));
+
+        $reconcile = new \block_sharing_cart\task\reconcile_privacy_erasure_task();
+        $reconcile->execute();
+        $reconcile->execute();
+        self::assertEquals($exhausted, $DB->get_record('task_adhoc', ['id' => $originalid], '*', MUST_EXIST));
+        self::assertTrue($erasure->is_pending((int)$owner->id));
+        self::assertTrue($DB->record_exists(self::TABLE, ['id' => $itemid]));
+
+        $replacement = \core\task\manager::get_next_adhoc_task($clock->time(), false, $classname);
+        self::assertInstanceOf($classname, $replacement);
+        self::assertNotSame($originalid, (int)$replacement->get_id());
+        self::assertEquals($data, $replacement->get_custom_data());
+        $replacement->execute();
+        \core\task\manager::adhoc_task_complete($replacement);
+        self::assertNull(\core\task\manager::get_next_adhoc_task($clock->time(), false, $classname));
+        self::assertFalse($erasure->is_pending((int)$owner->id));
+        self::assertFalse($DB->record_exists(self::TABLE, ['id' => $itemid]));
+
+        $course = $generator->create_course(['format' => 'topics', 'numsections' => 1]);
+        $section = get_fast_modinfo($course)->get_section_info(1);
+        $newitem = factory::make()->item()->repository()->insert_section(
+            $section,
+            (int)$owner->id,
+            null,
+            entity::STATUS_AWAITING_BACKUP
+        );
+        self::assertTrue($DB->record_exists(self::TABLE, ['id' => $newitem->get_id(), 'user_id' => $owner->id]));
+    }
+
+    /**
      * Reconciliation leaves delayed and running retries alone, even with migrated payload ordering.
      */
     public function test_reconciliation_preserves_existing_retries_and_skips_busy_owner(): void {
@@ -774,11 +834,24 @@ final class provider_test extends provider_testcase {
         $DB->set_field('task_adhoc', 'customdata', json_encode([
             'intentid' => $data->intentid, 'contextid' => $data->contextid, 'userid' => $data->userid,
         ]), ['id' => $tasks[0]->get_id()]);
-        $DB->set_field('task_adhoc', 'nextruntime', time() + 3600, ['id' => $tasks[0]->get_id()]);
-        $DB->set_field('task_adhoc', 'timestarted', time(), ['id' => $tasks[1]->get_id()]);
+        $delayeduntil = time() + HOURSECS;
+        $DB->update_record('task_adhoc', (object)[
+            'id' => $tasks[0]->get_id(),
+            'nextruntime' => $delayeduntil,
+            'faildelay' => HOURSECS,
+        ]);
+        // An exhausted job can still be running if an administrator started it manually.
+        $DB->update_record('task_adhoc', (object)[
+            'id' => $tasks[1]->get_id(),
+            'attemptsavailable' => 0,
+            'timestarted' => time(),
+        ]);
         $reconcile = new \block_sharing_cart\task\reconcile_privacy_erasure_task();
         $reconcile->execute();
         self::assertCount(2, \core\task\manager::get_adhoc_tasks(\block_sharing_cart\task\privacy_erasure_task::class));
+        $delayed = $DB->get_record('task_adhoc', ['id' => $tasks[0]->get_id()], 'nextruntime, faildelay', MUST_EXIST);
+        self::assertSame($delayeduntil, (int)$delayed->nextruntime);
+        self::assertSame(HOURSECS, (int)$delayed->faildelay);
 
         \core\task\manager::delete_adhoc_task((int)$tasks[0]->get_id());
         $other = self::getDataGenerator()->create_user();

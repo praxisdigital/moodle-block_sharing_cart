@@ -94,9 +94,14 @@ final class reconcile_privacy_erasure_task extends \core\task\scheduled_task {
         global $DB;
 
         $queued = [];
-        $records = $DB->get_recordset('task_adhoc', [
-            'classname' => manager::get_canonical_class_name(privacy_erasure_task::class),
-        ], '', 'id, customdata');
+        // Cron skips exhausted jobs, but an administrator can still start one manually.
+        $records = $DB->get_recordset_select(
+            'task_adhoc',
+            'classname = :classname AND (attemptsavailable > 0 OR attemptsavailable IS NULL OR timestarted IS NOT NULL)',
+            ['classname' => manager::get_canonical_class_name(privacy_erasure_task::class)],
+            '',
+            'id, customdata'
+        );
         try {
             foreach ($records as $record) {
                 $data = json_decode($record->customdata);
