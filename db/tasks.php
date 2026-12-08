@@ -13,7 +13,6 @@
 //
 // You should have received a copy of the GNU General Public License
 // along with Moodle.  If not, see <https://www.gnu.org/licenses/>.
-use block_sharing_cart\task\reconcile_privacy_erasure_task;
 
 /**
  * Scheduled tasks for Sharing Cart.
@@ -22,6 +21,8 @@ use block_sharing_cart\task\reconcile_privacy_erasure_task;
  * @copyright moxis
  * @license https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
+
+use block_sharing_cart\task\reconcile_privacy_erasure_task;
 
 defined('MOODLE_INTERNAL') || die();
 
