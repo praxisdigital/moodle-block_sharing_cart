@@ -98,6 +98,8 @@ class handler
      * @param int $userid Owner whose backups should be cancelled
      */
     public function delete_user_pending_backups(int $userid): void {
+        global $CFG;
+
         $db = $this->basefactory->moodle()->db();
         $tasks = $db->get_records('task_adhoc', [
             'classname' => \core\task\manager::get_canonical_class_name(asynchronous_backup_task::class),
@@ -114,7 +116,7 @@ class handler
                     'id' => $task->id,
                     'classname' => \core\task\manager::get_canonical_class_name(asynchronous_backup_task::class),
                     'userid' => $userid,
-                ], 'id, timestarted');
+                ], 'id, timestarted, customdata');
                 if (!$current) {
                     continue;
                 }
@@ -123,7 +125,53 @@ class handler
                 if ($current->timestarted !== null) {
                     throw new \moodle_exception('locktimeout');
                 }
-                \core\task\manager::delete_adhoc_task((int)$task->id);
+                $customdata = json_decode((string)$current->customdata);
+                $backupid = $customdata->backupid ?? null;
+                $controller = false;
+                // Core backup IDs are MD5 hashes; validate before using one in a filesystem path.
+                if (is_string($backupid) && preg_match('/\A[a-f0-9]{32}\z/', $backupid)) {
+                    // A worker interrupted before Moodle cleared its task may also leave EXECUTING behind.
+                    $controller = $db->get_record_select(
+                        'backup_controllers',
+                        'backupid = ? AND userid = ? AND operation = ? AND purpose = ? AND execution = ?'
+                            . ' AND status > ? AND status < ?',
+                        [
+                            $backupid,
+                            $userid,
+                            \backup::OPERATION_BACKUP,
+                            \backup::MODE_ASYNC,
+                            \backup::EXECUTION_DELAYED,
+                            \backup::STATUS_NEED_PRECHECK,
+                            \backup::STATUS_FINISHED_ERR,
+                        ],
+                        'id'
+                    );
+                }
+
+                if ($controller) {
+                    // A queued controller has no live plan to destroy. Clean its own artifacts before
+                    // deleting DB records so a failure leaves the task and controller available for retry.
+                    $backupdir = $CFG->backuptempdir . '/' . $backupid;
+                    if (is_dir($backupdir) && !\backup_helper::delete_backup_dir($backupid)) {
+                        throw new \moodle_exception('error', 'error');
+                    }
+                    $logfile = $CFG->backuptempdir . '/' . $backupid . '.log';
+                    if (file_exists($logfile) && (!is_file($logfile) || !unlink($logfile))) {
+                        throw new \moodle_exception('error', 'error');
+                    }
+                }
+
+                $transaction = $db->start_delegated_transaction();
+                try {
+                    if ($controller) {
+                        $db->delete_records('backup_logs', ['backupid' => $backupid]);
+                        $db->delete_records('backup_controllers', ['id' => $controller->id, 'userid' => $userid]);
+                    }
+                    \core\task\manager::delete_adhoc_task((int)$task->id);
+                    $transaction->allow_commit();
+                } catch (\Throwable $error) {
+                    $transaction->rollback($error);
+                }
             } finally {
                 $lock->release();
             }

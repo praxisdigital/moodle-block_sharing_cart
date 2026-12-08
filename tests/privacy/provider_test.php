@@ -716,6 +716,100 @@ final class provider_test extends provider_testcase {
     }
 
     /**
+     * An administrator can delete a retry without permanently abandoning its intent.
+     */
+    public function test_scheduled_reconciliation_restores_deleted_retry_without_duplicates(): void {
+        global $DB;
+
+        self::setAdminUser();
+        $owner = self::getDataGenerator()->create_user();
+        $context = user_context::instance($owner->id);
+        $itemid = $this->create_item($owner->id, 'Pending erasure');
+        $erasure = new \block_sharing_cart\app\restore\erasure();
+        $erasure->queue_retry((int)$owner->id, $context->id);
+        $tasks = \core\task\manager::get_adhoc_tasks(\block_sharing_cart\task\privacy_erasure_task::class);
+        $original = reset($tasks);
+        $intentid = (int)$original->get_custom_data()->intentid;
+        \core\task\manager::delete_adhoc_task((int)$original->get_id());
+        self::assertTrue($erasure->is_pending((int)$owner->id));
+        self::assertTrue($DB->record_exists(self::TABLE, ['id' => $itemid]));
+
+        $defaults = \core\task\manager::load_default_scheduled_tasks_for_component(self::COMPONENT);
+        self::assertCount(1, array_filter($defaults, static fn($task) =>
+            $task instanceof \block_sharing_cart\task\reconcile_privacy_erasure_task));
+        \core\task\manager::reset_scheduled_tasks_for_component(self::COMPONENT);
+        $registered = \core\task\manager::get_scheduled_task(\block_sharing_cart\task\reconcile_privacy_erasure_task::class);
+        self::assertNotFalse($registered);
+        self::assertSame('*/5', $registered->get_minute());
+        $reconcile = new \block_sharing_cart\task\reconcile_privacy_erasure_task();
+        $reconcile->execute();
+        $reconcile->execute();
+        $tasks = array_values(\core\task\manager::get_adhoc_tasks(\block_sharing_cart\task\privacy_erasure_task::class));
+        self::assertCount(1, $tasks);
+        self::assertSame($intentid, (int)$tasks[0]->get_custom_data()->intentid);
+        self::assertTrue($erasure->is_pending((int)$owner->id));
+
+        $this->runAdhocTasks(\block_sharing_cart\task\privacy_erasure_task::class);
+        self::assertFalse($erasure->is_pending((int)$owner->id));
+        self::assertFalse($DB->record_exists(self::TABLE, ['id' => $itemid]));
+        $newitem = $this->create_item($owner->id, 'Created after cleanup');
+        $original->execute();
+        self::assertTrue($DB->record_exists(self::TABLE, ['id' => $newitem]));
+    }
+
+    /**
+     * Reconciliation leaves delayed and running retries alone, even with migrated payload ordering.
+     */
+    public function test_reconciliation_preserves_existing_retries_and_skips_busy_owner(): void {
+        global $CFG, $DB;
+
+        self::setAdminUser();
+        $owner = self::getDataGenerator()->create_user();
+        $context = user_context::instance($owner->id);
+        $erasure = new \block_sharing_cart\app\restore\erasure();
+        $erasure->queue_retry((int)$owner->id, $context->id);
+        $erasure->queue_retry((int)$owner->id, $context->id);
+        $tasks = array_values(\core\task\manager::get_adhoc_tasks(\block_sharing_cart\task\privacy_erasure_task::class));
+        $data = $tasks[0]->get_custom_data();
+        $DB->set_field('task_adhoc', 'customdata', json_encode([
+            'intentid' => $data->intentid, 'contextid' => $data->contextid, 'userid' => $data->userid,
+        ]), ['id' => $tasks[0]->get_id()]);
+        $DB->set_field('task_adhoc', 'nextruntime', time() + 3600, ['id' => $tasks[0]->get_id()]);
+        $DB->set_field('task_adhoc', 'timestarted', time(), ['id' => $tasks[1]->get_id()]);
+        $reconcile = new \block_sharing_cart\task\reconcile_privacy_erasure_task();
+        $reconcile->execute();
+        self::assertCount(2, \core\task\manager::get_adhoc_tasks(\block_sharing_cart\task\privacy_erasure_task::class));
+
+        \core\task\manager::delete_adhoc_task((int)$tasks[0]->get_id());
+        $other = self::getDataGenerator()->create_user();
+        $othercontext = user_context::instance($other->id);
+        $erasure->queue_retry((int)$other->id, $othercontext->id);
+        $alltasks = \core\task\manager::get_adhoc_tasks(\block_sharing_cart\task\privacy_erasure_task::class);
+        $othertask = end($alltasks);
+        \core\task\manager::delete_adhoc_task((int)$othertask->get_id());
+        $previousfactory = $CFG->lock_factory ?? null;
+        $CFG->lock_factory = privacy_contention_lock_factory::class;
+        $lockfactory = new \core\lock\file_lock_factory('block_sharing_cart_privacy_erasure');
+        $lock = $lockfactory->get_lock('user_' . $owner->id, 0);
+        self::assertNotFalse($lock);
+        try {
+            $reconcile->execute();
+            self::assertCount(2, \core\task\manager::get_adhoc_tasks(\block_sharing_cart\task\privacy_erasure_task::class));
+            self::assertTrue($erasure->is_pending((int)$owner->id));
+            self::assertTrue($erasure->is_pending((int)$other->id));
+        } finally {
+            $lock->release();
+            if ($previousfactory === null) {
+                unset($CFG->lock_factory);
+            } else {
+                $CFG->lock_factory = $previousfactory;
+            }
+        }
+        $reconcile->execute();
+        self::assertCount(3, \core\task\manager::get_adhoc_tasks(\block_sharing_cart\task\privacy_erasure_task::class));
+    }
+
+    /**
      * Corrupt task data must not silently complete while an unmatched intent remains.
      */
     public function test_erasure_rejects_mismatched_intent(): void {

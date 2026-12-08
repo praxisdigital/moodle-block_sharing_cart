@@ -615,6 +615,174 @@ final class asynchronous_backup_task_test extends \advanced_testcase
     }
 
     /**
+     * Erasure cancels only the controller referenced by the owner's queued task.
+     */
+    public function test_erasure_cancels_only_matching_queued_backup_controller(): void {
+        global $CFG, $DB, $USER;
+
+        self::setAdminUser();
+        set_config('enableasyncbackup', 1);
+        $userid = (int)$USER->id;
+        $generator = self::getDataGenerator();
+        $course = $generator->create_course();
+        $othercourse = $generator->create_course();
+        $foreigncourse = $generator->create_course();
+        $otheruser = $generator->create_user();
+        $generator->enrol_user($otheruser->id, $foreigncourse->id, 'editingteacher');
+        $section = $this->create_section($course->id);
+        $item = $this->factory->item()->repository()->insert_section(
+            $section,
+            $userid,
+            null,
+            entity::STATUS_AWAITING_BACKUP
+        );
+        $backupfactory = $this->factory->backup();
+        $backup = $backupfactory->handler()->backup_section($section, $item);
+        $backupid = $backup['controller']->get_backupid();
+        $backup['controller']->destroy();
+
+        // A separate controller of the same owner, and one belonging to somebody else, must survive.
+        $othercontroller = $backupfactory->backup_controller(\backup::TYPE_1COURSE, $othercourse->id, $userid);
+        $otherid = $othercontroller->get_backupid();
+        $othercontroller->destroy();
+        $foreigncontroller = $backupfactory->backup_controller(\backup::TYPE_1COURSE, $foreigncourse->id, $otheruser->id);
+        $foreignid = $foreigncontroller->get_backupid();
+        $foreigncontroller->destroy();
+
+        // Even a task owned by this user must not cancel another user's controller.
+        $mismatchedtask = new asynchronous_backup_task();
+        $mismatchedtask->set_userid($userid);
+        $mismatchedtask->set_custom_data(['backupid' => $foreignid]);
+        $mismatchedtaskid = \core\task\manager::queue_adhoc_task($mismatchedtask);
+        self::assertNotEmpty($mismatchedtaskid);
+        $malformedtask = new asynchronous_backup_task();
+        $malformedtask->set_userid($userid);
+        $malformedtask->set_custom_data(['backupid' => ['not-a-backup-id']]);
+        $malformedtaskid = \core\task\manager::queue_adhoc_task($malformedtask);
+        self::assertNotEmpty($malformedtaskid);
+
+        $DB->insert_record('backup_logs', (object)[
+            'backupid' => $backupid,
+            'loglevel' => \backup::LOG_INFO,
+            'message' => 'Queued backup log',
+            'timecreated' => time(),
+        ]);
+        $backupdir = make_backup_temp_directory($backupid);
+        file_put_contents($backupdir . '/pending.txt', 'Pending backup data');
+        $logfile = $CFG->backuptempdir . '/' . $backupid . '.log';
+        file_put_contents($logfile, 'Queued backup log', FILE_APPEND);
+        $foreignlogid = $DB->insert_record('backup_logs', (object)[
+            'backupid' => $foreignid,
+            'loglevel' => \backup::LOG_INFO,
+            'message' => 'Unrelated backup log',
+            'timecreated' => time(),
+        ]);
+        $foreigndir = make_backup_temp_directory($foreignid);
+        file_put_contents($foreigndir . '/pending.txt', 'Unrelated backup data');
+        self::assertFileExists($logfile);
+        self::assertTrue(\async_helper::is_async_pending($course->id, \backup::TYPE_1COURSE, \backup::OPERATION_BACKUP));
+        self::assertTrue(\async_helper::is_async_pending($othercourse->id, \backup::TYPE_1COURSE, \backup::OPERATION_BACKUP));
+        self::setUser($otheruser);
+        self::assertTrue(\async_helper::is_async_pending($foreigncourse->id, \backup::TYPE_1COURSE, \backup::OPERATION_BACKUP));
+        self::setAdminUser();
+
+        (new \block_sharing_cart\app\restore\erasure())->delete($userid, \context_user::instance($userid)->id);
+
+        self::assertFalse(\async_helper::is_async_pending($course->id, \backup::TYPE_1COURSE, \backup::OPERATION_BACKUP));
+        self::assertTrue(\async_helper::is_async_pending($othercourse->id, \backup::TYPE_1COURSE, \backup::OPERATION_BACKUP));
+        self::assertFalse($DB->record_exists('task_adhoc', ['id' => $backup['task']->get_id()]));
+        self::assertFalse($DB->record_exists('task_adhoc', ['id' => $mismatchedtaskid]));
+        self::assertFalse($DB->record_exists('task_adhoc', ['id' => $malformedtaskid]));
+        self::assertFalse($DB->record_exists('backup_controllers', ['backupid' => $backupid]));
+        self::assertFalse($DB->record_exists('backup_logs', ['backupid' => $backupid]));
+        self::assertDirectoryDoesNotExist($backupdir);
+        self::assertFileDoesNotExist($logfile);
+        self::assertTrue($DB->record_exists('backup_controllers', ['backupid' => $otherid]));
+        self::assertTrue($DB->record_exists('backup_controllers', ['backupid' => $foreignid]));
+        self::assertTrue($DB->record_exists('backup_logs', ['id' => $foreignlogid]));
+        self::assertFileExists($foreigndir . '/pending.txt');
+        self::setUser($otheruser);
+        self::assertTrue(\async_helper::is_async_pending($foreigncourse->id, \backup::TYPE_1COURSE, \backup::OPERATION_BACKUP));
+        remove_dir($foreigndir);
+    }
+
+    /**
+     * Failed artifact cleanup must leave both the queued task and its controller available for retry.
+     */
+    public function test_erasure_retries_when_backup_artifact_cleanup_fails(): void {
+        global $CFG, $DB, $USER;
+
+        self::setAdminUser();
+        set_config('enableasyncbackup', 1);
+        $userid = (int)$USER->id;
+        $course = self::getDataGenerator()->create_course();
+        $section = $this->create_section($course->id);
+        $item = $this->factory->item()->repository()->insert_section(
+            $section,
+            $userid,
+            null,
+            entity::STATUS_AWAITING_BACKUP
+        );
+        $backup = $this->factory->backup()->handler()->backup_section($section, $item);
+        $backupid = $backup['controller']->get_backupid();
+        $backup['controller']->destroy();
+        $logfile = $CFG->backuptempdir . '/' . $backupid . '.log';
+        if (file_exists($logfile)) {
+            unlink($logfile);
+        }
+        mkdir($logfile);
+        $erasure = new \block_sharing_cart\app\restore\erasure();
+        $contextid = \context_user::instance($userid)->id;
+        try {
+            try {
+                $erasure->delete($userid, $contextid);
+                self::fail('Cleanup must fail when the backup log cannot be removed.');
+            } catch (\moodle_exception $exception) {
+                self::assertSame('error', $exception->errorcode);
+            }
+            self::assertTrue($DB->record_exists('task_adhoc', ['id' => $backup['task']->get_id()]));
+            self::assertTrue($DB->record_exists('backup_controllers', ['backupid' => $backupid]));
+            self::assertTrue(\async_helper::is_async_pending($course->id, \backup::TYPE_1COURSE, \backup::OPERATION_BACKUP));
+        } finally {
+            rmdir($logfile);
+        }
+
+        $erasure->delete($userid, $contextid);
+        self::assertFalse($DB->record_exists('task_adhoc', ['id' => $backup['task']->get_id()]));
+        self::assertFalse($DB->record_exists('backup_controllers', ['backupid' => $backupid]));
+        self::assertFalse(\async_helper::is_async_pending($course->id, \backup::TYPE_1COURSE, \backup::OPERATION_BACKUP));
+    }
+
+    /**
+     * An interrupted worker can leave an executing controller after its task becomes available again.
+     */
+    public function test_erasure_cancels_interrupted_executing_backup_controller(): void {
+        global $DB, $USER;
+
+        self::setAdminUser();
+        set_config('enableasyncbackup', 1);
+        $course = self::getDataGenerator()->create_course();
+        $section = $this->create_section($course->id);
+        $item = $this->factory->item()->repository()->insert_section(
+            $section,
+            (int)$USER->id,
+            null,
+            entity::STATUS_AWAITING_BACKUP
+        );
+        $backup = $this->factory->backup()->handler()->backup_section($section, $item);
+        $backupid = $backup['controller']->get_backupid();
+        $backup['controller']->destroy();
+        $DB->set_field('backup_controllers', 'status', \backup::STATUS_EXECUTING, ['backupid' => $backupid]);
+        self::assertTrue(\async_helper::is_async_pending($course->id, \backup::TYPE_1COURSE, \backup::OPERATION_BACKUP));
+
+        (new \block_sharing_cart\app\restore\erasure())->delete((int)$USER->id, \context_user::instance($USER->id)->id);
+
+        self::assertFalse($DB->record_exists('task_adhoc', ['id' => $backup['task']->get_id()]));
+        self::assertFalse($DB->record_exists('backup_controllers', ['backupid' => $backupid]));
+        self::assertFalse(\async_helper::is_async_pending($course->id, \backup::TYPE_1COURSE, \backup::OPERATION_BACKUP));
+    }
+
+    /**
      * A failure reading optional titles must not prevent a completed archive from becoming ready.
      */
     public function test_title_extraction_failure_still_publishes_backup(): void {
