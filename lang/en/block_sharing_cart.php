@@ -86,16 +86,19 @@ $string['pluginname'] = 'Sharing Cart';
 $string['privacy:erasurepending'] = 'Your Sharing Cart is unavailable while personal data is being erased. Please try again later.';
 $string['privacy:metadata:core_files'] = 'Sharing Cart stores backup archives in the cart owner’s user context.' .
     ' Archives are not included in privacy exports because they may contain data about other users.';
+$string['privacy:metadata:erasure:contextid'] = 'The original user context ID.';
+$string['privacy:metadata:erasure:summary'] = 'Pending privacy erasure requests awaiting cleanup.';
+$string['privacy:metadata:erasure:userid'] = 'The owner whose Sharing Cart data is being erased.';
 $string['privacy:metadata:pending_restores:customdata'] = 'The task payload contains a snapshot of the cart item and' .
-    ' restore settings.' .
+    ' backup or restore settings.' .
     ' The export includes only the task ID, destination course ID, item ID, name, type, and scheduled time.' .
     ' An erasure retry contains the user and original context IDs.';
-$string['privacy:metadata:pending_restores:scheduled_time'] = 'When Moodle is scheduled to run the restore.';
-$string['privacy:metadata:pending_restores:summary'] = 'Pending Sharing Cart restores are stored as asynchronous Moodle tasks.' .
+$string['privacy:metadata:pending_restores:scheduled_time'] = 'When Moodle is scheduled to run the task.';
+$string['privacy:metadata:pending_restores:summary'] = 'Pending Sharing Cart backups and restores are stored as asynchronous Moodle tasks.' .
     ' Their identifying metadata is included in the export, but the raw task payload is not.' .
     ' Erasure retries are also stored as tasks until cleanup succeeds.';
 $string['privacy:metadata:pending_restores:task_id'] = 'The Moodle asynchronous task ID.';
-$string['privacy:metadata:pending_restores:user_id'] = 'The ID of the user who requested the restore.';
+$string['privacy:metadata:pending_restores:user_id'] = 'The ID of the user who requested the backup or restore.';
 $string['privacy:metadata:restore_outcomes:copy_state'] = 'How far Moodle progressed when copying the item.';
 $string['privacy:metadata:restore_outcomes:course_id'] = 'The destination course ID.';
 $string['privacy:metadata:restore_outcomes:name'] = 'The item name shown for a failed copy.';

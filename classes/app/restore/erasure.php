@@ -52,10 +52,23 @@ final class erasure {
      * @param int $contextid Original user context ID
      */
     public function queue_retry(int $userid, int $contextid): void {
-        $task = new privacy_erasure_task();
-        $task->set_custom_data(['userid' => $userid, 'contextid' => $contextid]);
-        if (!\core\task\manager::queue_adhoc_task($task)) {
-            throw new \moodle_exception('error', 'error');
+        global $DB;
+
+        $transaction = $DB->start_delegated_transaction();
+        try {
+            // An intent and its retry must either both become visible or neither become visible.
+            $intentid = $DB->insert_record('block_sharing_cart_erasure', (object)[
+                'userid' => $userid,
+                'contextid' => $contextid,
+            ]);
+            $task = new privacy_erasure_task();
+            $task->set_custom_data(['userid' => $userid, 'contextid' => $contextid, 'intentid' => $intentid]);
+            if (!\core\task\manager::queue_adhoc_task($task)) {
+                throw new \moodle_exception('error', 'error');
+            }
+            $transaction->allow_commit();
+        } catch (\Throwable $error) {
+            $transaction->rollback($error);
         }
     }
 
@@ -68,19 +81,7 @@ final class erasure {
     public function is_pending(int $userid): bool {
         global $DB;
 
-        $tasks = $DB->get_recordset('task_adhoc', [
-            'classname' => \core\task\manager::get_canonical_class_name(privacy_erasure_task::class),
-        ], '', 'id, customdata');
-        try {
-            foreach ($tasks as $task) {
-                if ((int)(json_decode($task->customdata)->userid ?? 0) === $userid) {
-                    return true;
-                }
-            }
-        } finally {
-            $tasks->close();
-        }
-        return false;
+        return $DB->record_exists('block_sharing_cart_erasure', ['userid' => $userid]);
     }
 
     /**
@@ -88,28 +89,31 @@ final class erasure {
      *
      * @param int $userid Cart owner
      * @param int $contextid Original user context ID, which may no longer exist
+     * @param int|null $timeout Lock wait in seconds, or null for the synchronous defaults
      */
-    public function delete(int $userid, int $contextid): void {
+    public function delete(int $userid, int $contextid, ?int $timeout = null): void {
         global $DB;
 
         $factory = factory::make();
         $restore = $factory->restore();
         $handler = $restore->handler();
-        $queuelock = $handler->acquire_user_queue_lock($userid);
+        $queuelock = $handler->acquire_user_queue_lock($userid, $timeout ?? 30);
         if (!$queuelock) {
             throw new \moodle_exception('locktimeout');
         }
         try {
-            $backuplock = $handler->acquire_user_backup_finalization_lock($userid);
+            $backuplock = $handler->acquire_user_backup_finalization_lock($userid, $timeout ?? 30);
             if (!$backuplock) {
                 throw new \moodle_exception('locktimeout');
             }
             try {
                 $restore->outcomes()->delete_for_user(
                     $userid,
-                    static function () use ($handler, $userid): void {
+                    static function () use ($handler, $factory, $userid): void {
                         $handler->delete_user_pending_restores($userid);
-                    }
+                        $factory->backup()->handler()->delete_user_pending_backups($userid);
+                    },
+                    $timeout ?? 5
                 );
                 $storage = get_file_storage();
                 $files = $storage->get_area_files($contextid, 'block_sharing_cart', 'backup', false, 'id ASC', false);

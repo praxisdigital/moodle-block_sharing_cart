@@ -29,6 +29,9 @@ defined('MOODLE_INTERNAL') || die();
  * @license https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class privacy_contention_lock_factory extends \core\lock\file_lock_factory {
+    /** @var array<string, int[]> Requested timeouts, before forcing immediate failure. */
+    public static array $timeouts = [];
+
     /**
      * Acquire a lock, using zero wait for privacy-related locks.
      *
@@ -45,6 +48,7 @@ class privacy_contention_lock_factory extends \core\lock\file_lock_factory {
                 'block_sharing_cart_restore_outcomes',
             ], true)
         ) {
+            self::$timeouts[$this->type][] = $timeout;
             $timeout = 0;
         }
         return parent::get_lock($resource, $timeout, $maxlifetime);

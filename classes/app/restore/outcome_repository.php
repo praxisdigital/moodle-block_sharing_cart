@@ -163,10 +163,11 @@ final class outcome_repository {
      *
      * @param int $userid Task owner
      * @param callable|null $beforedelete Callback run while holding the user lock, before cache deletion.
+     * @param int $timeout Maximum time to wait for the outcome lock.
      */
-    public function delete_for_user(int $userid, ?callable $beforedelete = null): void {
+    public function delete_for_user(int $userid, ?callable $beforedelete = null, int $timeout = 5): void {
         $key = $this->key($userid);
-        $lock = \core\lock\lock_config::get_lock_factory('block_sharing_cart_restore_outcomes')->get_lock($key, 5);
+        $lock = \core\lock\lock_config::get_lock_factory('block_sharing_cart_restore_outcomes')->get_lock($key, $timeout);
         if (!$lock) {
             throw new \moodle_exception('locktimeout');
         }

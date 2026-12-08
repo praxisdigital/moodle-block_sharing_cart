@@ -52,6 +52,85 @@ class handler
     }
 
     /**
+     * Whether an owner has queued or running Sharing Cart backup tasks.
+     *
+     * @param int $userid Cart owner
+     * @return bool
+     */
+    public function has_user_pending_backups(int $userid): bool {
+        return $this->basefactory->moodle()->db()->record_exists('task_adhoc', [
+            'classname' => \core\task\manager::get_canonical_class_name(asynchronous_backup_task::class),
+            'userid' => $userid,
+        ]);
+    }
+
+    /**
+     * Return a minimal export of queued backups without exposing their full controller settings.
+     *
+     * @param int $userid Cart owner
+     * @return array<int, array{task_id: int, item_id: int, item_name: string, item_type: string, scheduled_time: int}>
+     */
+    public function get_user_pending_backup_summaries(int $userid): array {
+        $tasks = $this->basefactory->moodle()->db()->get_records('task_adhoc', [
+            'classname' => \core\task\manager::get_canonical_class_name(asynchronous_backup_task::class),
+            'userid' => $userid,
+        ], 'id ASC', 'id, nextruntime, customdata');
+        $summaries = [];
+        foreach ($tasks as $task) {
+            $item = json_decode((string)$task->customdata)->item ?? null;
+            $summaries[(int)$task->id] = [
+                'task_id' => (int)$task->id,
+                'item_id' => (int)($item->id ?? 0),
+                'item_name' => \core_text::substr(clean_param((string)($item->name ?? ''), PARAM_TEXT), 0, 100),
+                'item_type' => \core_text::substr(clean_param((string)($item->type ?? ''), PARAM_TEXT), 0, 100),
+                'scheduled_time' => (int)$task->nextruntime,
+            ];
+        }
+        return $summaries;
+    }
+
+    /**
+     * Cancel queued backups once their Moodle task locks are available.
+     *
+     * A running worker owns its task lock; defer erasure instead of deleting a row underneath that worker.
+     * The caller must hold the user's queue and backup-finalization locks.
+     *
+     * @param int $userid Owner whose backups should be cancelled
+     */
+    public function delete_user_pending_backups(int $userid): void {
+        $db = $this->basefactory->moodle()->db();
+        $tasks = $db->get_records('task_adhoc', [
+            'classname' => \core\task\manager::get_canonical_class_name(asynchronous_backup_task::class),
+            'userid' => $userid,
+        ], '', 'id');
+        $lockfactory = \core\lock\lock_config::get_lock_factory('cron');
+        foreach ($tasks as $task) {
+            $lock = $lockfactory->get_lock('adhoc_' . $task->id, 0);
+            if (!$lock) {
+                throw new \moodle_exception('locktimeout');
+            }
+            try {
+                $current = $db->get_record('task_adhoc', [
+                    'id' => $task->id,
+                    'classname' => \core\task\manager::get_canonical_class_name(asynchronous_backup_task::class),
+                    'userid' => $userid,
+                ], 'id, timestarted');
+                if (!$current) {
+                    continue;
+                }
+                // Some database lock implementations allow a second lock from the same connection.
+                // Leave stale running metadata for Moodle's task-lock cleanup rather than guessing.
+                if ($current->timestarted !== null) {
+                    throw new \moodle_exception('locktimeout');
+                }
+                \core\task\manager::delete_adhoc_task((int)$task->id);
+            } finally {
+                $lock->release();
+            }
+        }
+    }
+
+    /**
      * get_backup_info
      *
      * @param \stored_file $file
@@ -509,17 +588,44 @@ class handler
         entity $rootitem,
         array $settings = []
     ): asynchronous_backup_task {
-        $asynctask = new asynchronous_backup_task();
-        $asynctask->set_custom_data([
-            'backupid' => $backupcontroller->get_backupid(),
-            'item' => $rootitem->to_array(),
-            'backup_settings' => $settings,
-        ]);
-        $asynctask->set_userid($backupcontroller->get_userid());
-        $taskid = \core\task\manager::queue_adhoc_task($asynctask);
-
-        $asynctask->set_id($taskid);
-
-        return $asynctask;
+        $userid = (int)$backupcontroller->get_userid();
+        $lock = null;
+        try {
+            // Erasure shares this lock and can run while the backup controller is being prepared.
+            $lock = $this->basefactory->restore()->handler()->acquire_user_queue_lock($userid);
+            if (!$lock) {
+                throw new \moodle_exception('locktimeout');
+            }
+            if ((new \block_sharing_cart\app\restore\erasure())->is_pending($userid)) {
+                throw new \moodle_exception('privacy:erasurepending', 'block_sharing_cart');
+            }
+            $currentitem = $this->basefactory->item()->repository()->get_by_id($rootitem->get_id());
+            if (!$currentitem || $currentitem->get_user_id() !== $userid) {
+                throw new \moodle_exception('invalidrecord', 'error');
+            }
+            $asynctask = new asynchronous_backup_task();
+            $asynctask->set_custom_data([
+                'backupid' => $backupcontroller->get_backupid(),
+                'item' => $currentitem->to_array(),
+                'backup_settings' => $settings,
+            ]);
+            $asynctask->set_userid($userid);
+            $taskid = \core\task\manager::queue_adhoc_task($asynctask);
+            if (!$taskid) {
+                throw new \moodle_exception('error', 'error');
+            }
+            $asynctask->set_id($taskid);
+            return $asynctask;
+        } catch (\Throwable $error) {
+            // The controller belongs to this failed queue request and no worker can use it.
+            $this->basefactory->moodle()->db()->delete_records('backup_controllers', [
+                'backupid' => $backupcontroller->get_backupid(),
+                'userid' => $userid,
+            ]);
+            $backupcontroller->destroy();
+            throw $error;
+        } finally {
+            $lock?->release();
+        }
     }
 }

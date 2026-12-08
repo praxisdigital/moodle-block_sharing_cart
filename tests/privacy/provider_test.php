@@ -78,6 +78,12 @@ final class provider_test extends provider_testcase {
 
         self::assertCount(1, $tables);
         self::assertArrayHasKey('user_id', $tables[0]->get_privacy_fields());
+        $intenttables = array_values(array_filter(
+            $metadata,
+            static fn($type): bool => $type instanceof database_table && $type->get_name() === 'block_sharing_cart_erasure',
+        ));
+        self::assertCount(1, $intenttables);
+        self::assertSame(['userid', 'contextid'], array_keys($intenttables[0]->get_privacy_fields()));
 
         $filesubsystems = array_filter(
             $metadata,
@@ -492,13 +498,15 @@ final class provider_test extends provider_testcase {
             self::assertCount(1, $tasks);
             $task = reset($tasks);
             $attempts = $task->get_attempts_available();
+            privacy_contention_lock_factory::$timeouts = [];
             try {
                 $task->execute();
-                self::fail('A contended erasure must stay queued for another attempt.');
+                self::assertTrue(method_exists($task, 'set_soft_retry_delay'));
             } catch (\moodle_exception $exception) {
                 self::assertSame('locktimeout', $exception->errorcode);
             }
             self::assertSame($attempts + 1, $task->get_attempts_available());
+            self::assertSame([0], privacy_contention_lock_factory::$timeouts[$locktype]);
             self::assertTrue($DB->record_exists('task_adhoc', ['id' => $pendingid]));
             if ($locktype !== 'block_sharing_cart_restore_outcomes') {
                 self::assertFalse(factory::make()->restore()->outcomes()->save_if_pending_restore(
@@ -537,6 +545,307 @@ final class provider_test extends provider_testcase {
             'backup' => ['block_sharing_cart_backup_finalization'],
             'outcomes' => ['block_sharing_cart_restore_outcomes'],
         ];
+    }
+
+    /**
+     * A request received during existing cleanup must queue its own retry without erasing data early.
+     */
+    public function test_erasure_request_during_existing_cleanup_is_queued(): void {
+        global $CFG, $DB;
+
+        self::setAdminUser();
+        $owner = self::getDataGenerator()->create_user();
+        $other = self::getDataGenerator()->create_user();
+        $context = user_context::instance($owner->id);
+        $itemid = $this->create_item($owner->id, 'Deferred item');
+        $otheritemid = $this->create_item($other->id, 'Other item');
+        $file = $this->create_backup($context, $itemid, 'deferred.mbz');
+        $previousfactory = $CFG->lock_factory ?? null;
+        $CFG->lock_factory = privacy_contention_lock_factory::class;
+        $lockfactory = new \core\lock\file_lock_factory('block_sharing_cart_privacy_erasure');
+        $lock = $lockfactory->get_lock('user_' . $owner->id, 0);
+        self::assertNotFalse($lock);
+        $erasure = new \block_sharing_cart\app\restore\erasure();
+        try {
+            provider::delete_data_for_all_users_in_context($context);
+            self::assertTrue($erasure->is_pending((int)$owner->id));
+            self::assertTrue($DB->record_exists(self::TABLE, ['id' => $itemid]));
+            self::assertNotFalse(get_file_storage()->get_file_by_id($file->get_id()));
+            self::assertCount(1, \core\task\manager::get_adhoc_tasks(\block_sharing_cart\task\privacy_erasure_task::class));
+        } finally {
+            $lock->release();
+            if ($previousfactory === null) {
+                unset($CFG->lock_factory);
+            } else {
+                $CFG->lock_factory = $previousfactory;
+            }
+        }
+        $this->runAdhocTasks(\block_sharing_cart\task\privacy_erasure_task::class);
+        self::assertFalse($erasure->is_pending((int)$owner->id));
+        self::assertFalse($DB->record_exists(self::TABLE, ['id' => $itemid]));
+        self::assertFalse(get_file_storage()->get_file_by_id($file->get_id()));
+        self::assertTrue($DB->record_exists(self::TABLE, ['id' => $otheritemid]));
+    }
+
+    /**
+     * A contended privacy retry releases the real cron runner and does not exhaust attempts.
+     *
+     * @param string $locktype Lock factory namespace
+     */
+    #[DataProvider('erasure_locks')]
+    public function test_erasure_retry_releases_cron_runner_without_exhausting_attempts(string $locktype): void {
+        global $CFG, $DB;
+
+        $this->preventResetByRollback();
+        self::setAdminUser();
+        $this->expectOutputRegex('/.*/');
+        $owner = self::getDataGenerator()->create_user();
+        $context = user_context::instance($owner->id);
+        $erasure = new \block_sharing_cart\app\restore\erasure();
+        $erasure->queue_retry((int)$owner->id, $context->id);
+        $tasks = \core\task\manager::get_adhoc_tasks(\block_sharing_cart\task\privacy_erasure_task::class);
+        self::assertCount(1, $tasks);
+        $taskid = (int)reset($tasks)->get_id();
+        $previousfactory = $CFG->lock_factory ?? null;
+        $CFG->lock_factory = privacy_contention_lock_factory::class;
+        $lockfactory = new \core\lock\file_lock_factory($locktype);
+        $lock = $lockfactory->get_lock('user_' . $owner->id, 0);
+        self::assertNotFalse($lock);
+        try {
+            privacy_contention_lock_factory::$timeouts = [];
+            $task = \core\task\manager::get_adhoc_task($taskid);
+            self::assertNotNull($task);
+            $attempts = $task->get_attempts_available();
+            \core\cron::run_inner_adhoc_task($task);
+            $record = $DB->get_record('task_adhoc', ['id' => $taskid], '*', MUST_EXIST);
+            self::assertSame($attempts, (int)$record->attemptsavailable);
+            self::assertGreaterThan(time(), (int)$record->nextruntime);
+            self::assertNull($record->timestarted);
+            self::assertSame([0], privacy_contention_lock_factory::$timeouts[$locktype]);
+            self::assertTrue($erasure->is_pending((int)$owner->id));
+        } finally {
+            $lock->release();
+            if ($previousfactory === null) {
+                unset($CFG->lock_factory);
+            } else {
+                $CFG->lock_factory = $previousfactory;
+            }
+        }
+        $task = \core\task\manager::get_adhoc_task($taskid);
+        self::assertNotNull($task);
+        \core\cron::run_inner_adhoc_task($task);
+        self::assertFalse($DB->record_exists('task_adhoc', ['id' => $taskid]));
+        self::assertFalse($erasure->is_pending((int)$owner->id));
+    }
+
+    /**
+     * Erasure removes the owner's queued backup payload without touching another user's task.
+     */
+    public function test_erasure_cancels_only_owners_queued_backups(): void {
+        global $DB;
+
+        self::setAdminUser();
+        $owner = self::getDataGenerator()->create_user();
+        $other = self::getDataGenerator()->create_user();
+        $itemid = $this->create_item($owner->id, 'Private pending backup');
+        $taskids = [];
+        foreach ([$owner, $other] as $user) {
+            $task = new \block_sharing_cart\task\asynchronous_backup_task();
+            $task->set_userid((int)$user->id);
+            $task->set_custom_data(['backupid' => 'pending', 'item' => ['id' => $itemid, 'name' => 'Private pending backup']]);
+            $taskids[] = (int)\core\task\manager::queue_adhoc_task($task);
+        }
+        $context = user_context::instance($owner->id);
+        provider::delete_data_for_all_users_in_context($context);
+        self::assertFalse($DB->record_exists('task_adhoc', ['id' => $taskids[0]]));
+        self::assertTrue($DB->record_exists('task_adhoc', ['id' => $taskids[1]]));
+        self::assertFalse($DB->record_exists(self::TABLE, ['id' => $itemid]));
+    }
+
+    /**
+     * A pending backup is discoverable and exportable even if its cart row is already gone.
+     */
+    public function test_pending_backup_is_discoverable_and_exported(): void {
+        self::setAdminUser();
+        $owner = self::getDataGenerator()->create_user();
+        $context = user_context::instance($owner->id);
+        $task = new \block_sharing_cart\task\asynchronous_backup_task();
+        $task->set_userid((int)$owner->id);
+        $task->set_custom_data([
+            'backupid' => 'private-controller-id',
+            'item' => ['id' => 42, 'name' => 'Pending backup', 'type' => 'mod_page'],
+            'backup_settings' => ['private' => 'must not be exported'],
+        ]);
+        $taskid = (int)\core\task\manager::queue_adhoc_task($task);
+        self::assertEquals([$context->id], provider::get_contexts_for_userid((int)$owner->id)->get_contextids());
+        $users = new userlist($context, self::COMPONENT);
+        provider::get_users_in_context($users);
+        self::assertEquals([$owner->id], $users->get_userids());
+        provider::export_user_data(new approved_contextlist($owner, self::COMPONENT, [$context->id]));
+        $data = writer::with_context($context)->get_data([
+            get_string('pluginname', self::COMPONENT), 'pending backups', (string)$taskid,
+        ]);
+        self::assertSame('Pending backup', $data->item_name);
+        self::assertObjectNotHasProperty('backup_settings', $data);
+        self::assertObjectNotHasProperty('backupid', $data);
+    }
+
+    /**
+     * Distinct requests retain independent barriers and a stale task cannot erase newer data.
+     */
+    public function test_erasure_intents_are_independent_for_the_same_user(): void {
+        global $DB;
+
+        self::setAdminUser();
+        $owner = self::getDataGenerator()->create_user();
+        $context = user_context::instance($owner->id);
+        $erasure = new \block_sharing_cart\app\restore\erasure();
+        $erasure->queue_retry((int)$owner->id, $context->id);
+        $erasure->queue_retry((int)$owner->id, $context->id);
+        $tasks = array_values(\core\task\manager::get_adhoc_tasks(\block_sharing_cart\task\privacy_erasure_task::class));
+        self::assertCount(2, $tasks);
+        self::assertSame(2, $DB->count_records('block_sharing_cart_erasure', ['userid' => $owner->id]));
+        $tasks[0]->execute();
+        self::assertTrue($erasure->is_pending((int)$owner->id));
+        self::assertSame(1, $DB->count_records('block_sharing_cart_erasure', ['userid' => $owner->id]));
+        $tasks[1]->execute();
+        self::assertFalse($erasure->is_pending((int)$owner->id));
+        $newitem = $this->create_item($owner->id, 'Created after cleanup');
+        $tasks[0]->execute();
+        self::assertTrue($DB->record_exists(self::TABLE, ['id' => $newitem]));
+    }
+
+    /**
+     * Corrupt task data must not silently complete while an unmatched intent remains.
+     */
+    public function test_erasure_rejects_mismatched_intent(): void {
+        global $DB;
+
+        self::setAdminUser();
+        $owner = self::getDataGenerator()->create_user();
+        $context = user_context::instance($owner->id);
+        $erasure = new \block_sharing_cart\app\restore\erasure();
+        $erasure->queue_retry((int)$owner->id, $context->id);
+        $tasks = \core\task\manager::get_adhoc_tasks(\block_sharing_cart\task\privacy_erasure_task::class);
+        $task = reset($tasks);
+        $data = $task->get_custom_data();
+        $data->contextid++;
+        $task->set_custom_data($data);
+        try {
+            $task->execute();
+            self::fail('A mismatched intent must not be treated as completed.');
+        } catch (\coding_exception $error) {
+            self::assertStringContainsString('does not match its stored intent', $error->getMessage());
+        }
+        self::assertTrue($DB->record_exists('block_sharing_cart_erasure', ['id' => $data->intentid]));
+        self::assertTrue($erasure->is_pending((int)$owner->id));
+    }
+
+    /**
+     * The per-owner intent lookup uses one indexed query regardless of unrelated requests.
+     */
+    public function test_erasure_intent_lookup_uses_user_index(): void {
+        global $DB;
+
+        $records = [];
+        for ($i = 1; $i <= 500; $i++) {
+            $records[] = (object)['userid' => 1000000 + $i, 'contextid' => 2000000 + $i];
+        }
+        $DB->insert_records('block_sharing_cart_erasure', $records);
+        $indexes = $DB->get_indexes('block_sharing_cart_erasure');
+        self::assertTrue((bool)array_filter($indexes, static fn(array $index): bool => $index['columns'] === ['userid']));
+        $before = $DB->perf_get_queries();
+        $pending = (new \block_sharing_cart\app\restore\erasure())->is_pending(1000500);
+        self::assertSame(1, $DB->perf_get_queries() - $before);
+        self::assertTrue($pending);
+        self::assertFalse((new \block_sharing_cart\app\restore\erasure())->is_pending(999999));
+    }
+
+    /**
+     * An interrupted request cannot persist an intent without its retry, or vice versa.
+     */
+    public function test_erasure_intent_and_retry_roll_back_together(): void {
+        global $DB;
+
+        $this->preventResetByRollback();
+        self::setAdminUser();
+        $owner = self::getDataGenerator()->create_user();
+        $context = user_context::instance($owner->id);
+        $taskclass = \core\task\manager::get_canonical_class_name(\block_sharing_cart\task\privacy_erasure_task::class);
+        $before = $DB->count_records('task_adhoc', ['classname' => $taskclass]);
+        $transaction = $DB->start_delegated_transaction();
+        try {
+            (new \block_sharing_cart\app\restore\erasure())->queue_retry((int)$owner->id, $context->id);
+            self::assertTrue($DB->record_exists('block_sharing_cart_erasure', ['userid' => $owner->id]));
+            self::assertSame($before + 1, $DB->count_records('task_adhoc', ['classname' => $taskclass]));
+            $transaction->rollback(new \RuntimeException('Test rollback'));
+        } catch (\RuntimeException $error) {
+            self::assertSame('Test rollback', $error->getMessage());
+        }
+        self::assertFalse($DB->record_exists('block_sharing_cart_erasure', ['userid' => $owner->id]));
+        self::assertSame($before, $DB->count_records('task_adhoc', ['classname' => $taskclass]));
+    }
+
+    /**
+     * An already-running backup retains its row until it releases Moodle's task lock.
+     */
+    public function test_erasure_defers_until_running_backup_releases_task_lock(): void {
+        global $CFG, $DB;
+
+        self::setAdminUser();
+        $owner = self::getDataGenerator()->create_user();
+        $context = user_context::instance($owner->id);
+        $itemid = $this->create_item($owner->id, 'Running backup');
+        $task = new \block_sharing_cart\task\asynchronous_backup_task();
+        $task->set_userid((int)$owner->id);
+        $task->set_custom_data(['backupid' => 'running', 'item' => ['id' => $itemid, 'name' => 'Running backup']]);
+        $taskid = (int)\core\task\manager::queue_adhoc_task($task);
+        $previousfactory = $CFG->lock_factory ?? null;
+        $CFG->lock_factory = privacy_contention_lock_factory::class;
+        $factory = new \core\lock\file_lock_factory('cron');
+        $lock = $factory->get_lock('adhoc_' . $taskid, 0);
+        self::assertNotFalse($lock);
+        try {
+            provider::delete_data_for_all_users_in_context($context);
+            self::assertDebuggingCalled();
+            self::assertTrue($DB->record_exists('task_adhoc', ['id' => $taskid]));
+            self::assertTrue((new \block_sharing_cart\app\restore\erasure())->is_pending((int)$owner->id));
+        } finally {
+            $lock->release();
+            if ($previousfactory === null) {
+                unset($CFG->lock_factory);
+            } else {
+                $CFG->lock_factory = $previousfactory;
+            }
+        }
+        $this->runAdhocTasks(\block_sharing_cart\task\privacy_erasure_task::class);
+        self::assertFalse($DB->record_exists('task_adhoc', ['id' => $taskid]));
+        self::assertFalse($DB->record_exists(self::TABLE, ['id' => $itemid]));
+    }
+
+    /**
+     * A running task stays queued even if a reentrant database lock appears available.
+     */
+    public function test_erasure_defers_for_started_backup_with_available_lock(): void {
+        global $DB;
+
+        self::setAdminUser();
+        $owner = self::getDataGenerator()->create_user();
+        $context = user_context::instance($owner->id);
+        $itemid = $this->create_item($owner->id, 'Started backup');
+        $task = new \block_sharing_cart\task\asynchronous_backup_task();
+        $task->set_userid((int)$owner->id);
+        $task->set_custom_data(['backupid' => 'running', 'item' => ['id' => $itemid, 'name' => 'Started backup']]);
+        $taskid = (int)\core\task\manager::queue_adhoc_task($task);
+        $DB->set_field('task_adhoc', 'timestarted', time(), ['id' => $taskid]);
+        provider::delete_data_for_all_users_in_context($context);
+        self::assertDebuggingCalled();
+        self::assertTrue($DB->record_exists('task_adhoc', ['id' => $taskid]));
+        self::assertTrue((new \block_sharing_cart\app\restore\erasure())->is_pending((int)$owner->id));
+        $DB->set_field('task_adhoc', 'timestarted', null, ['id' => $taskid]);
+        $this->runAdhocTasks(\block_sharing_cart\task\privacy_erasure_task::class);
+        self::assertFalse($DB->record_exists('task_adhoc', ['id' => $taskid]));
+        self::assertFalse($DB->record_exists(self::TABLE, ['id' => $itemid]));
     }
 
     /**

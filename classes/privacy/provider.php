@@ -56,6 +56,10 @@ class provider implements
             'timemodified' => 'privacy:metadata:sharing_cart_items:timemodified',
         ], 'privacy:metadata:sharing_cart_items:tabledesc');
         $collection->add_subsystem_link('core_files', [], 'privacy:metadata:core_files');
+        $collection->add_database_table('block_sharing_cart_erasure', [
+            'userid' => 'privacy:metadata:erasure:userid',
+            'contextid' => 'privacy:metadata:erasure:contextid',
+        ], 'privacy:metadata:erasure:summary');
         $collection->add_plugintype_link('cachestore', [
             'course_id' => 'privacy:metadata:restore_outcomes:course_id',
             'task_id' => 'privacy:metadata:restore_outcomes:task_id',
@@ -97,6 +101,7 @@ class provider implements
         if (
             $contextlist->count() === 0 &&
             ($restore->outcomes()->has_user_outcomes($userid) || $restore->handler()->has_user_pending_restores($userid) ||
+                \block_sharing_cart\app\factory::make()->backup()->handler()->has_user_pending_backups($userid) ||
                 (new \block_sharing_cart\app\restore\erasure())->is_pending($userid))
         ) {
             $contextlist->add_user_context($userid);
@@ -181,6 +186,18 @@ class provider implements
                 'scheduled_time' => transform::datetime($restore['scheduled_time']),
             ]);
         }
+        $pendingbackups = \block_sharing_cart\app\factory::make()->backup()->handler()
+            ->get_user_pending_backup_summaries($userid);
+        foreach ($pendingbackups as $taskid => $backup) {
+            $taskpath = [...$contextpath, 'pending backups', (string)$taskid];
+            $writer->export_data($taskpath, (object)[
+                'task_id' => $backup['task_id'],
+                'item_id' => $backup['item_id'],
+                'item_name' => $backup['item_name'],
+                'item_type' => $backup['item_type'],
+                'scheduled_time' => transform::datetime($backup['scheduled_time']),
+            ]);
+        }
         if ((new \block_sharing_cart\app\restore\erasure())->is_pending($userid)) {
             $writer->export_data([...$contextpath, 'pending erasure'], (object)[
                 'user_id' => $userid,
@@ -263,6 +280,7 @@ class provider implements
             get_file_storage()->is_area_empty($context->id, 'block_sharing_cart', 'backup') &&
             !$restore->outcomes()->has_user_outcomes((int)$context->instanceid) &&
             !$restore->handler()->has_user_pending_restores((int)$context->instanceid) &&
+            !\block_sharing_cart\app\factory::make()->backup()->handler()->has_user_pending_backups((int)$context->instanceid) &&
             !(new \block_sharing_cart\app\restore\erasure())->is_pending((int)$context->instanceid)
         ) {
             return;

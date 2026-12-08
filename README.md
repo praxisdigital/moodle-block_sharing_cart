@@ -58,16 +58,18 @@ The default `$CFG->tempdir/backup` is often local per front-end.
 Privacy and retention
 ---------------------
 
-- Privacy exports include the requesting owner's Sharing Cart item metadata and recent restore outcomes. Backup archives
+- Privacy exports include the requesting owner's Sharing Cart item metadata, pending backup/restore summaries and recent
+  restore outcomes. Backup archives
   are omitted because an MBZ may contain quiz responses, grades, or other data belonging to other users; this also
   applies to archives whose cart item row is missing.
 - Restore outcomes are stored in a user-scoped cache and are available for up to 24 hours, with at most 50 outcomes per
   destination course. Each outcome contains the destination course ID, task ID, success state, copy state, failed item
   name (when applicable), recorded time, destination section ID, and course-refresh flag. Privacy erasure cancels the
-  user's pending restores, removes their outcomes, and invalidates cached section titles for deleted archives.
+  user's pending backups and restores, removes their outcomes, and invalidates cached section titles for deleted archives.
 - Privacy cleanup is retried by an ad hoc task if locks or other cleanup steps are unavailable. Until that task finishes,
   the owner cannot add or restore cart items, and running workers cannot publish new cart backups or restore outcomes.
-  The retry stores only the owner's user ID and the original user-context ID and can run after the account is deleted.
+  The new `block_sharing_cart_erasure` table stores a separate indexed intent for each request: owner and original
+  user-context IDs only. The retry can run after the account is deleted and removes its intent after successful cleanup.
 
 ### Troubleshooting `error/missing_roles_xml_file`
 
@@ -114,6 +116,9 @@ Change Log
 ----------
 
 * 5.2, release 5 2026.12.07
+    * Serialize Sharing Cart restores per destination course to avoid allocating the same section number concurrently.
+    * Cancel pending backup payloads during privacy cleanup and make background lock contention non-blocking.
+    * Add an indexed privacy-erasure intent table to avoid scanning pending task payloads on every cart operation.
     * Serialize section-detail replacement across cart owners and retry privacy erasure if cleanup is contended.
     * Restore nested cart sections without granting restore-configuration permission.
     * Keep completed backups usable when optional section titles cannot be read.

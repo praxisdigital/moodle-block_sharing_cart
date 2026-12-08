@@ -41,6 +41,9 @@ class handler
     /** @var string Lock factory serializing restores into the same existing destination. */
     private const SECTION_REPLACEMENT_LOCK_FACTORY = 'block_sharing_cart_section_replacement';
 
+    /** @var string Lock factory serializing section number allocation within a course. */
+    private const COURSE_RESTORE_LOCK_FACTORY = 'block_sharing_cart_course_restore';
+
     /** @var basefactory $basefactory */
     private basefactory $basefactory;
 
@@ -107,6 +110,19 @@ class handler
     public function acquire_section_replacement_lock(int $sectionid): ?\core\lock\lock {
         return \core\lock\lock_config::get_lock_factory(self::SECTION_REPLACEMENT_LOCK_FACTORY)->get_lock(
             'section_' . $sectionid,
+            0
+        ) ?: null;
+    }
+
+    /**
+     * Lock a destination course without occupying a waiting cron runner.
+     *
+     * @param int $courseid Destination course ID
+     * @return \core\lock\lock|null
+     */
+    public function acquire_course_restore_lock(int $courseid): ?\core\lock\lock {
+        return \core\lock\lock_config::get_lock_factory(self::COURSE_RESTORE_LOCK_FACTORY)->get_lock(
+            'course_' . $courseid,
             0
         ) ?: null;
     }

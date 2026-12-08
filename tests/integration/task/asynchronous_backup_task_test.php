@@ -582,6 +582,39 @@ final class asynchronous_backup_task_test extends \advanced_testcase
     }
 
     /**
+     * An erased cart item must not be queued after a slow backup controller was prepared.
+     */
+    public function test_backup_queue_rejects_an_item_erased_before_queueing(): void {
+        global $USER;
+
+        self::setAdminUser();
+        $generator = self::getDataGenerator();
+        $course = $generator->create_course();
+        $section = $this->create_section($course->id, ['name' => 'Erased before queueing']);
+        $generator->create_module('page', ['course' => $course->id, 'section' => $section->section, 'name' => 'Page']);
+        $item = $this->factory->item()->repository()->insert_section(
+            $section,
+            (int)$USER->id,
+            null,
+            entity::STATUS_AWAITING_BACKUP
+        );
+        \block_sharing_cart\privacy\provider::delete_data_for_all_users_in_context(
+            \core\context\user::instance((int)$USER->id)
+        );
+        try {
+            $this->factory->backup()->handler()->backup_section(
+                $section,
+                $item,
+                ['users' => false, 'anonymize' => false]
+            );
+            self::fail('An erased item must not create another backup task.');
+        } catch (\moodle_exception $exception) {
+            self::assertContains($exception->errorcode, ['invalidrecord', 'privacy:erasurepending']);
+        }
+        self::assertEmpty(\core\task\manager::get_adhoc_tasks(asynchronous_backup_task::class));
+    }
+
+    /**
      * A failure reading optional titles must not prevent a completed archive from becoming ready.
      */
     public function test_title_extraction_failure_still_publishes_backup(): void {

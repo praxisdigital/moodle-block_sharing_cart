@@ -282,6 +282,107 @@ final class asynchronous_restore_task_test extends \advanced_testcase
     }
 
     /**
+     * Different targets in one course must not allocate the same new section number.
+     */
+    public function test_course_lock_serializes_restores_into_different_sections(): void {
+        global $CFG, $DB;
+
+        $this->preventResetByRollback();
+        $generator = self::getDataGenerator();
+        $source = $this->create_course(2, [1 => 'Source parent', 2 => 'Source nested']);
+        $this->add_page($source, 1, 'Copied parent page');
+        $this->add_page($source, 2, 'Copied nested page');
+        $this->declare_section_tree([[$source->sections[2]->id, $source->sections[1]->id, 1]]);
+        $target = $this->create_course(2, [1 => 'First destination', 2 => 'Second destination']);
+        $roleid = (int)$DB->get_field('role', 'id', ['shortname' => 'editingteacher'], MUST_EXIST);
+        $taskids = [];
+        foreach ([1, 2] as $sectionnumber) {
+            $user = $generator->create_user();
+            $generator->enrol_user($user->id, $source->id, $roleid);
+            $generator->enrol_user($user->id, $target->id, $roleid);
+            self::setUser($user);
+            $itemid = $this->copy_section_to_cart((int)$source->sections[1]->id);
+            self::assertTrue(item_into_section::execute($itemid, (int)$target->sections[$sectionnumber]->id, []));
+            foreach (\core\task\manager::get_adhoc_tasks(asynchronous_restore_task::class) as $task) {
+                if ((int)$task->get_userid() === (int)$user->id) {
+                    $taskids[] = (int)$task->get_id();
+                }
+            }
+        }
+        self::assertCount(2, $taskids);
+        $previousfactory = $CFG->lock_factory ?? null;
+        $CFG->lock_factory = restore_contention_lock_factory::class;
+        $lockfactory = new \core\lock\file_lock_factory('block_sharing_cart_course_restore');
+        $lock = $lockfactory->get_lock('course_' . $target->id, 0);
+        self::assertNotFalse($lock);
+        try {
+            $task = \core\task\manager::get_adhoc_task($taskids[1]);
+            self::assertNotNull($task);
+            \core\cron::run_inner_adhoc_task($task);
+            self::assertTrue($DB->record_exists('task_adhoc', ['id' => $taskids[1]]));
+            self::assertFalse($DB->record_exists('page', ['course' => $target->id, 'name' => 'Copied nested page']));
+        } finally {
+            $lock->release();
+            if ($previousfactory === null) {
+                unset($CFG->lock_factory);
+            } else {
+                $CFG->lock_factory = $previousfactory;
+            }
+        }
+        foreach ($taskids as $taskid) {
+            $task = \core\task\manager::get_adhoc_task($taskid);
+            self::assertNotNull($task);
+            \core\cron::run_inner_adhoc_task($task);
+            self::assertFalse($DB->record_exists('task_adhoc', ['id' => $taskid]));
+        }
+        $pages = $DB->get_records('page', ['course' => $target->id, 'name' => 'Copied nested page']);
+        self::assertCount(2, $pages);
+        $sections = [];
+        foreach ($pages as $page) {
+            $cm = get_coursemodule_from_instance('page', $page->id, $target->id, false, MUST_EXIST);
+            $sections[] = (int)$cm->section;
+        }
+        self::assertCount(2, array_unique($sections), 'The copies must not reuse one newly created section.');
+    }
+
+    /**
+     * A lock on another course does not delay an unrelated restore.
+     */
+    public function test_course_lock_does_not_block_another_course(): void {
+        global $CFG, $DB;
+
+        $this->preventResetByRollback();
+        $source = $this->create_course(1, [1 => 'Source']);
+        $this->add_page($source, 1, 'Independent page');
+        $itemid = $this->copy_section_to_cart((int)$source->sections[1]->id);
+        $lockedcourse = $this->create_course(1);
+        $target = $this->create_course(1);
+        self::assertTrue(item_into_section::execute($itemid, (int)$target->sections[1]->id, []));
+        $tasks = \core\task\manager::get_adhoc_tasks(asynchronous_restore_task::class);
+        self::assertCount(1, $tasks);
+        $taskid = (int)reset($tasks)->get_id();
+        $previousfactory = $CFG->lock_factory ?? null;
+        $CFG->lock_factory = restore_contention_lock_factory::class;
+        $lockfactory = new \core\lock\file_lock_factory('block_sharing_cart_course_restore');
+        $lock = $lockfactory->get_lock('course_' . $lockedcourse->id, 0);
+        self::assertNotFalse($lock);
+        try {
+            $task = \core\task\manager::get_adhoc_task($taskid);
+            self::assertNotNull($task);
+            \core\cron::run_inner_adhoc_task($task);
+            self::assertFalse($DB->record_exists('task_adhoc', ['id' => $taskid]));
+            self::assertTrue($DB->record_exists('page', ['course' => $target->id, 'name' => 'Independent page']));
+        } finally {
+            $lock->release();
+            if ($previousfactory === null) {
+                unset($CFG->lock_factory);
+            } else {
+                $CFG->lock_factory = $previousfactory;
+            }
+        }
+    }
+
+    /**
      * Verify that a missing archive leaves a failure result after cron drops the queue row.
      */
     public function test_missing_archive_leaves_a_failure_outcome(): void {

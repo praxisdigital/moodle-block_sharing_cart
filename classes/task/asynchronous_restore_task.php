@@ -99,21 +99,31 @@ class asynchronous_restore_task extends \core\task\adhoc_task
                 return;
             }
 
-            $settings = $customdata->backup_settings ?? (object)[];
-            $sectionid = (int)($settings->move_to_section_id ?? 0);
-            $replacementlock = null;
-            // Even a non-replacement restore can write into a destination while its details are temporarily blank.
-            if ($sectionid > 0 && empty($settings->insert_after_section_id)) {
-                $replacementlock = $restorehandler->acquire_section_replacement_lock($sectionid);
-                if (!$replacementlock) {
-                    $this->defer_for_contention();
-                    return;
-                }
+            // Planning and core restore both allocate section numbers shared by the entire course.
+            $courselock = $restorehandler->acquire_course_restore_lock($courseid);
+            if (!$courselock) {
+                $this->defer_for_contention();
+                return;
             }
             try {
-                $this->execute_with_lifecycle_lock($factory, $customdata, $courseid, $userid);
+                $settings = $customdata->backup_settings ?? (object)[];
+                $sectionid = (int)($settings->move_to_section_id ?? 0);
+                $replacementlock = null;
+                // Even a non-replacement restore can write into a destination while its details are temporarily blank.
+                if ($sectionid > 0 && empty($settings->insert_after_section_id)) {
+                    $replacementlock = $restorehandler->acquire_section_replacement_lock($sectionid);
+                    if (!$replacementlock) {
+                        $this->defer_for_contention();
+                        return;
+                    }
+                }
+                try {
+                    $this->execute_with_lifecycle_lock($factory, $customdata, $courseid, $userid);
+                } finally {
+                    $replacementlock?->release();
+                }
             } finally {
-                $replacementlock?->release();
+                $courselock->release();
             }
         } finally {
             $lock->release();

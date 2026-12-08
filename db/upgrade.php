@@ -667,5 +667,66 @@ function xmldb_block_sharing_cart_upgrade($oldversion = 0): bool {
         upgrade_block_savepoint(true, 2025042202, 'sharing_cart');
     }
 
+    if ($oldversion < 2026111100) {
+        $table = new xmldb_table('block_sharing_cart_erasure');
+        $table->add_field('id', XMLDB_TYPE_INTEGER, '10', XMLDB_UNSIGNED, XMLDB_NOTNULL, XMLDB_SEQUENCE);
+        $table->add_field('userid', XMLDB_TYPE_INTEGER, '10', XMLDB_UNSIGNED, XMLDB_NOTNULL);
+        $table->add_field('contextid', XMLDB_TYPE_INTEGER, '10', XMLDB_UNSIGNED, XMLDB_NOTNULL);
+        $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
+        $table->add_index('userid', XMLDB_INDEX_NOTUNIQUE, ['userid']);
+        if (!$dbman->table_exists($table)) {
+            $dbman->create_table($table);
+        }
+        $index = new xmldb_index('userid', XMLDB_INDEX_NOTUNIQUE, ['userid']);
+        if (!$dbman->index_exists($table, $index)) {
+            $dbman->add_index($table, $index);
+        }
+
+        // Preserve retry barriers queued by an earlier version of this branch.
+        $tasks = $DB->get_records('task_adhoc', [
+            'classname' => \core\task\manager::get_canonical_class_name(\block_sharing_cart\task\privacy_erasure_task::class),
+        ], '', 'id, customdata');
+        $lockfactory = \core\lock\lock_config::get_lock_factory('cron');
+        foreach ($tasks as $task) {
+            $lock = $lockfactory->get_lock('adhoc_' . $task->id, 0);
+            if (!$lock) {
+                throw new \moodle_exception('locktimeout');
+            }
+            try {
+                $current = $DB->get_record('task_adhoc', ['id' => $task->id], 'id, customdata');
+                $data = $current ? json_decode($current->customdata) : null;
+                if (!$data || empty($data->userid) || empty($data->contextid)) {
+                    continue;
+                }
+                if (!empty($data->intentid)) {
+                    if (
+                        !$DB->record_exists('block_sharing_cart_erasure', [
+                            'id' => (int)$data->intentid,
+                            'userid' => (int)$data->userid,
+                            'contextid' => (int)$data->contextid,
+                        ])
+                    ) {
+                        throw new \coding_exception('Existing privacy erasure task has a missing or mismatched intent.');
+                    }
+                    continue;
+                }
+                $transaction = $DB->start_delegated_transaction();
+                try {
+                    $data->intentid = $DB->insert_record('block_sharing_cart_erasure', (object)[
+                        'userid' => (int)$data->userid,
+                        'contextid' => (int)$data->contextid,
+                    ]);
+                    $DB->set_field('task_adhoc', 'customdata', json_encode($data), ['id' => $task->id]);
+                    $transaction->allow_commit();
+                } catch (\Throwable $error) {
+                    $transaction->rollback($error);
+                }
+            } finally {
+                $lock->release();
+            }
+        }
+        upgrade_block_savepoint(true, 2026111100, 'sharing_cart');
+    }
+
     return true;
 }

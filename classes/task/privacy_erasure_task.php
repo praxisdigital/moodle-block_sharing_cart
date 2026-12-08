@@ -46,12 +46,15 @@ final class privacy_erasure_task extends \core\task\adhoc_task {
      * @return void
      */
     public function execute(): void {
+        global $DB;
+
         try {
             $data = $this->get_custom_data();
             $userid = (int)($data->userid ?? 0);
             $contextid = (int)($data->contextid ?? 0);
-            if ($userid <= 0 || $contextid <= 0) {
-                throw new \coding_exception('Privacy erasure requires the original user and context IDs.');
+            $intentid = (int)($data->intentid ?? 0);
+            if ($userid <= 0 || $contextid <= 0 || $intentid <= 0) {
+                throw new \coding_exception('Privacy erasure requires its intent and original user and context IDs.');
             }
             $erasure = new erasure();
             $lock = $erasure->acquire_cleanup_lock($userid);
@@ -59,13 +62,29 @@ final class privacy_erasure_task extends \core\task\adhoc_task {
                 throw new \moodle_exception('locktimeout');
             }
             try {
-                $erasure->delete($userid, $contextid);
+                // A stale task must not erase data created after its own request has completed.
+                $intent = $DB->get_record('block_sharing_cart_erasure', ['id' => $intentid]);
+                if (!$intent) {
+                    return;
+                }
+                if ((int)$intent->userid !== $userid || (int)$intent->contextid !== $contextid) {
+                    throw new \coding_exception('Privacy erasure task does not match its stored intent.');
+                }
+                $erasure->delete($userid, $contextid, 0);
+                $DB->delete_records('block_sharing_cart_erasure', ['id' => $intentid, 'userid' => $userid]);
             } finally {
                 $lock->release();
             }
         } catch (\Throwable $error) {
             // Moodle decrements this on failure. Erasure must not silently stop after its normal attempt limit.
             $this->set_attempts_available($this->get_attempts_available() + 1);
+            if ($error instanceof \moodle_exception && $error->errorcode === 'locktimeout') {
+                if (method_exists($this, 'set_soft_retry_delay')) {
+                    $this->set_soft_retry_delay(60);
+                    return;
+                }
+                $this->set_fail_delay(0);
+            }
             throw $error;
         }
     }

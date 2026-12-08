@@ -231,10 +231,11 @@ complete, the snapshot is discarded rather than undoing the copied content. The
 option is not shown when inserting as a new section, where the copied values are
 used anyway.
 
-Sharing Cart serializes restores into the same existing destination from before
-format preflight until copy, rollback and cleanup finish. Contended tasks defer
-without holding a cron runner. This lock does not prevent edits or restores made
-outside Sharing Cart.
+Sharing Cart serializes restores into the same course from before section
+creation and format preflight until copy, placement, rollback and cleanup finish.
+The destination-section lock also protects replacement snapshots. Contended
+tasks defer without holding a cron runner. These locks do not prevent edits or
+restores made outside Sharing Cart.
 
 ### Insert as a new section (front page)
 
