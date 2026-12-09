@@ -53,6 +53,22 @@ class asynchronous_backup_task extends \core\task\adhoc_task {
     }
 
     /**
+     * Prepare archive-derived data before taking the per-user backup finalization lock.
+     *
+     * @param \stored_file $file Completed temporary backup archive.
+     * @param entity $item Current root cart item.
+     * @param array $sectiontree Descendant sections captured at backup time.
+     * @return array{course_info: array, sections: array, section_names: array|null} Prepared archive metadata.
+     */
+    protected function prepare_backup_item_data(\stored_file $file, entity $item, array $sectiontree): array {
+        return $this->factory()->backup()->handler()->prepare_backup_item_data(
+            $file,
+            $sectiontree,
+            $item->is_section()
+        );
+    }
+
+    /**
      * db
      *
      * @return \moodle_database
@@ -194,7 +210,11 @@ class asynchronous_backup_task extends \core\task\adhoc_task {
             $this->output("An error occurred during asynchronous backup task execution");
             $this->output($e->getMessage());
             $this->output($e->getTraceAsString());
-            $bc?->set_status(\backup::STATUS_FINISHED_ERR);
+            // A finalization error can occur after core has already completed and cleaned up the controller.
+            // Re-saving that finished controller as failed serializes its completed plan again.
+            if ($bc && $bc->get_status() !== \backup::STATUS_FINISHED_OK) {
+                $bc->set_status(\backup::STATUS_FINISHED_ERR);
+            }
 
             $this->fail_task();
         }
@@ -269,15 +289,17 @@ class asynchronous_backup_task extends \core\task\adhoc_task {
      * @return void
      */
     protected function after_backup_finished_hook(\backup_controller $backupcontroller): void {
+        $file = null;
         try {
             $this->output('Executing after_backup_finished_hook...');
 
             $customdata = $this->get_custom_data();
             $item = $customdata->item ?? null;
-            $rootitem = $this->factory()->item()->repository()->get_by_id($item->id);
-            if (!$rootitem) {
+            $itemid = (int)($item->id ?? 0);
+            $userid = (int)($item->user_id ?? 0);
+            if ($itemid <= 0 || $userid <= 0) {
                 throw new \Exception(
-                    "Couldn't fetch item (id: {$item->id})"
+                    'Backup task is missing the cart item ID or owner.'
                 );
             }
 
@@ -295,27 +317,69 @@ class asynchronous_backup_task extends \core\task\adhoc_task {
                 throw new \Exception("No backup file found in results");
             }
 
-            $this->output("Copying backup file into sharing cart...");
-            $sharingcartfile = $this->copy_backup_file_to_sharing_cart_filearea($file, $rootitem);
+            $repository = $this->factory()->item()->repository();
+            $rootitem = $repository->get_by_id($itemid);
+            if (!$rootitem || $rootitem->get_user_id() !== $userid) {
+                $this->output('Cart item was erased before archive preparation; discarding the backup.');
+                return;
+            }
 
-            $this->output("Deleting original backup file...");
-            $file->delete();
-
-            $this->output("Updating items in sharing cart using contents of backup file...");
             $sectiontree = array_map(
                 static fn(object|array $node): array => (array)$node,
                 (array)($customdata->backup_settings->section_tree ?? [])
             );
-            $this->factory()->item()->repository()->update_sharing_cart_item_with_backup_file(
-                $rootitem,
-                $sharingcartfile,
-                $sectiontree
-            );
+            // These operations stream the archive; keep them outside the lock that privacy erasure needs.
+            $backupdata = $this->prepare_backup_item_data($file, $rootitem, $sectiontree);
+
+            $restorehandler = $this->factory()->restore()->handler();
+            $lock = $restorehandler->acquire_user_backup_finalization_lock($userid);
+            if (!$lock) {
+                throw new \moodle_exception('locktimeout');
+            }
+
+            try {
+                // Erasure may have removed the item while this backup was running; never recreate its archive.
+                if ((new \block_sharing_cart\app\restore\erasure())->is_pending($userid)) {
+                    $this->output('Cart erasure is pending; discarding the backup.');
+                    return;
+                }
+                $rootitem = $repository->get_by_id($itemid);
+                if (!$rootitem || $rootitem->get_user_id() !== $userid) {
+                    $this->output('Cart item was erased before archive finalization; discarding the backup.');
+                    return;
+                }
+
+                $this->output('Copying backup file into sharing cart...');
+                $sharingcartfile = $this->copy_backup_file_to_sharing_cart_filearea($file, $rootitem);
+
+                try {
+                    $this->output('Deleting original backup file...');
+                    $file->delete();
+                    $file = null;
+
+                    $this->output('Updating items in sharing cart using contents of backup file...');
+                    $repository->update_sharing_cart_item_with_backup_file(
+                        $rootitem,
+                        $sharingcartfile,
+                        $sectiontree,
+                        $backupdata
+                    );
+                } catch (\Throwable $e) {
+                    $sharingcartfile->delete();
+                    throw $e;
+                }
+            } finally {
+                $lock->release();
+            }
 
             $this->output('Executing after_backup_finished_hook completed...');
         } catch (\Exception $e) {
             $this->output("An error occurred during after_backup_finished_hook");
             throw $e;
+        } finally {
+            if ($file instanceof \stored_file) {
+                $file->delete();
+            }
         }
     }
 
@@ -441,7 +505,7 @@ class asynchronous_backup_task extends \core\task\adhoc_task {
             $cms = [];
 
             if ($item->get_type() === 'section') {
-                // The copied section plus the descendant sections declared by a nesting course format.
+                // Include the copied section and its descendants from nesting course formats.
                 $sectionids = array_merge(
                     [$itemid],
                     \block_sharing_cart\app\backup\backup_settings_helper::get_section_tree_ids(
@@ -460,6 +524,14 @@ class asynchronous_backup_task extends \core\task\adhoc_task {
                 if (empty($cms)) {
                     return [];
                 }
+            } else if ($item->get_type() === 'mod_subsection') {
+                $section = $modinfo->get_section_info_by_id($itemid);
+                if (empty($section->sequence)) {
+                    return [];
+                }
+                $cms = array_map(static function ($id) {
+                    return (int)$id;
+                }, explode(',', $section->sequence));
             } else {
                 $cms[] = $itemid;
             }

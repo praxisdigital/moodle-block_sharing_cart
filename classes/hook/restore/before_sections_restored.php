@@ -20,7 +20,8 @@ namespace block_sharing_cart\hook\restore;
  * Dispatched inside the sharing cart restore task right before the restore plan executes.
  *
  * A course format can use it to mark the restore as "section structure managed by the sharing cart", so that its own
- * format restore plugin does not merge or reposition the sections that the cart is about to create.
+ * format restore plugin does not merge or reposition the sections that the cart is about to create. Formats that
+ * rebuild nested section structure can set $managessectionhierarchy to retain an otherwise empty structural root.
  *
  * @package   block_sharing_cart
  * @copyright moxis
@@ -29,6 +30,9 @@ namespace block_sharing_cart\hook\restore;
 #[\core\attribute\label('Dispatched before a sharing cart restore executes; lets a course format take over section handling')]
 #[\core\attribute\tags('restore')]
 final class before_sections_restored {
+    /** @var bool Whether the target course format will recreate the restored section hierarchy. */
+    public bool $managessectionhierarchy = false;
+
     /**
      * Hook for one sharing cart restore.
      *
@@ -36,7 +40,10 @@ final class before_sections_restored {
      * @param int $courseid target course
      * @param int $targetsectionid section chosen by the user; 0 = top level of the course
      * @param object[] $plannedsections depth-first list of
-     *                                  {old_section_id, old_parent_section_id, sort_order, new_section_number}
+     *                                  {old_section_id, old_parent_section_id, sort_order, new_section_number},
+     *                                  with effective parents after selection
+     * @param bool $replacesectiondetails whether the restore will replace the target section's details
+     * @param int $rootoldsectionid selected root section ID in the archive, or 0 when not applicable
      */
     public function __construct(
         /** @var string id of the restore controller */
@@ -47,6 +54,10 @@ final class before_sections_restored {
         public readonly int $targetsectionid,
         /** @var object[] sections the restore is about to create or merge */
         public readonly array $plannedsections,
+        /** @var bool Whether the restore will replace the target section's details. */
+        public readonly bool $replacesectiondetails = false,
+        /** @var int Selected root section ID in the archive, or 0 when not applicable. */
+        public readonly int $rootoldsectionid = 0,
     ) {
     }
 }

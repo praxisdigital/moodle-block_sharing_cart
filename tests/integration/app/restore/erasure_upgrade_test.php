@@ -1,0 +1,98 @@
+<?php
+// This file is part of Moodle - https://moodle.org/
+//
+// Moodle is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// Moodle is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with Moodle.  If not, see <https://www.gnu.org/licenses/>.
+
+namespace block_sharing_cart\integration\app\restore;
+
+// @codeCoverageIgnoreStart
+// phpcs:ignore moodle.Files.MoodleInternal.MoodleInternalNotNeeded -- Keep a guard on test classes.
+defined('MOODLE_INTERNAL') || die();
+// @codeCoverageIgnoreEnd
+
+/**
+ * Verify that existing privacy retries retain their deletion barrier through upgrade.
+ *
+ * @package block_sharing_cart
+ * @copyright moxis
+ * @license https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ */
+#[\PHPUnit\Framework\Attributes\CoversClass(\block_sharing_cart\app\restore\erasure::class)]
+final class erasure_upgrade_test extends \advanced_testcase {
+    /**
+     * An existing installation without the table gains the table and owner index during upgrade.
+     */
+    public function test_upgrade_creates_erasure_table(): void {
+        global $CFG, $DB;
+
+        $this->preventResetByRollback();
+        $this->resetAfterTest();
+        self::setAdminUser();
+        require_once($CFG->libdir . '/upgradelib.php');
+        require_once($CFG->dirroot . '/blocks/sharing_cart/db/upgrade.php');
+        $xml = new \xmldb_file($CFG->dirroot . '/blocks/sharing_cart/db/install.xml');
+        self::assertTrue($xml->loadXMLStructure());
+        $table = $xml->getStructure()->getTable('block_sharing_cart_erasure');
+        self::assertNotNull($table);
+        $dbman = $DB->get_manager();
+        $dbman->drop_table($table);
+        try {
+            self::assertFalse($dbman->table_exists($table));
+            set_config('version', 2026111099, 'block_sharing_cart');
+            self::assertTrue(xmldb_block_sharing_cart_upgrade(2026111099));
+            self::assertTrue($dbman->table_exists($table));
+            $index = new \xmldb_index('userid', XMLDB_INDEX_NOTUNIQUE, ['userid']);
+            self::assertTrue($dbman->index_exists($table, $index));
+        } finally {
+            // Keep the isolated PHPUnit database usable even if an assertion fails midway.
+            if (!$dbman->table_exists($table)) {
+                $dbman->create_table($table);
+            }
+        }
+    }
+
+    /**
+     * Previously queued retry tasks gain separate indexed intents and remain executable.
+     */
+    public function test_upgrade_migrates_existing_retry_tasks(): void {
+        global $CFG, $DB;
+
+        $this->resetAfterTest();
+        self::setAdminUser();
+        $user = self::getDataGenerator()->create_user();
+        $context = \core\context\user::instance($user->id);
+        $ids = [];
+        for ($i = 0; $i < 2; $i++) {
+            $task = new \block_sharing_cart\task\privacy_erasure_task();
+            $task->set_custom_data(['userid' => (int)$user->id, 'contextid' => (int)$context->id]);
+            $ids[] = (int)\core\task\manager::queue_adhoc_task($task);
+        }
+        set_config('version', 2026111099, 'block_sharing_cart');
+        require_once($CFG->libdir . '/upgradelib.php');
+        require_once($CFG->dirroot . '/blocks/sharing_cart/db/upgrade.php');
+        self::assertTrue(xmldb_block_sharing_cart_upgrade(2026111099));
+        self::assertSame(2, $DB->count_records('block_sharing_cart_erasure', ['userid' => $user->id]));
+        $intentids = [];
+        foreach ($ids as $id) {
+            $data = json_decode($DB->get_field('task_adhoc', 'customdata', ['id' => $id], MUST_EXIST));
+            self::assertTrue($DB->record_exists('block_sharing_cart_erasure', [
+                'id' => $data->intentid, 'userid' => $user->id, 'contextid' => $context->id,
+            ]));
+            $intentids[] = (int)$data->intentid;
+        }
+        self::assertCount(2, array_unique($intentids));
+        $this->runAdhocTasks(\block_sharing_cart\task\privacy_erasure_task::class);
+        self::assertFalse((new \block_sharing_cart\app\restore\erasure())->is_pending((int)$user->id));
+    }
+}

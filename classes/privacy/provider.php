@@ -55,6 +55,27 @@ class provider implements
             'timecreated' => 'privacy:metadata:sharing_cart_items:timecreated',
             'timemodified' => 'privacy:metadata:sharing_cart_items:timemodified',
         ], 'privacy:metadata:sharing_cart_items:tabledesc');
+        $collection->add_subsystem_link('core_files', [], 'privacy:metadata:core_files');
+        $collection->add_database_table('block_sharing_cart_erasure', [
+            'userid' => 'privacy:metadata:erasure:userid',
+            'contextid' => 'privacy:metadata:erasure:contextid',
+        ], 'privacy:metadata:erasure:summary');
+        $collection->add_plugintype_link('cachestore', [
+            'course_id' => 'privacy:metadata:restore_outcomes:course_id',
+            'task_id' => 'privacy:metadata:restore_outcomes:task_id',
+            'succeeded' => 'privacy:metadata:restore_outcomes:succeeded',
+            'copy_state' => 'privacy:metadata:restore_outcomes:copy_state',
+            'name' => 'privacy:metadata:restore_outcomes:name',
+            'time' => 'privacy:metadata:restore_outcomes:time',
+            'to_section_id' => 'privacy:metadata:restore_outcomes:to_section_id',
+            'refresh_course' => 'privacy:metadata:restore_outcomes:refresh_course',
+        ], 'privacy:metadata:restore_outcomes:summary');
+        $collection->add_database_table('task_adhoc', [
+            'id' => 'privacy:metadata:pending_restores:task_id',
+            'userid' => 'privacy:metadata:pending_restores:user_id',
+            'customdata' => 'privacy:metadata:pending_restores:customdata',
+            'nextruntime' => 'privacy:metadata:pending_restores:scheduled_time',
+        ], 'privacy:metadata:pending_restores:summary');
 
         return $collection;
     }
@@ -67,8 +88,24 @@ class provider implements
      */
     public static function get_contexts_for_userid(int $userid): contextlist {
         $contextlist = new \core_privacy\local\request\contextlist();
-        $sql = "SELECT id FROM {context} WHERE contextlevel = :context_level_user AND instanceid = :userid";
-        $contextlist->add_from_sql($sql, ['userid' => $userid, 'context_level_user' => CONTEXT_USER]);
+        $sql = "SELECT c.id FROM {context} c
+                 WHERE c.contextlevel = :contextlevel AND c.instanceid = :userid
+                   AND (EXISTS (SELECT 1 FROM {block_sharing_cart_items} i WHERE i.user_id = c.instanceid)
+                        OR EXISTS (SELECT 1 FROM {files} f WHERE f.contextid = c.id
+                            AND f.component = :component AND f.filearea = :filearea AND f.filename <> :directory))";
+        $contextlist->add_from_sql($sql, [
+            'userid' => $userid, 'contextlevel' => CONTEXT_USER, 'component' => 'block_sharing_cart',
+            'filearea' => 'backup', 'directory' => '.',
+        ]);
+        $restore = \block_sharing_cart\app\factory::make()->restore();
+        if (
+            $contextlist->count() === 0 &&
+            ($restore->outcomes()->has_user_outcomes($userid) || $restore->handler()->has_user_pending_restores($userid) ||
+                \block_sharing_cart\app\factory::make()->backup()->handler()->has_user_pending_backups($userid) ||
+                (new \block_sharing_cart\app\restore\erasure())->is_pending($userid))
+        ) {
+            $contextlist->add_user_context($userid);
+        }
         return $contextlist;
     }
 
@@ -81,18 +118,22 @@ class provider implements
     public static function export_user_data(approved_contextlist $contextlist): void {
         global $DB;
 
-        $USER = $contextlist->get_user();
+        $userid = (int)$contextlist->get_user()->id;
+        $context = \core\context\user::instance($userid);
+        if (!in_array($context->id, array_map('intval', $contextlist->get_contextids()), true)) {
+            return;
+        }
         $sql = 'SELECT *
                   FROM {block_sharing_cart_items} i
                  WHERE i.user_id = :userid';
 
-        $context = \core\context\user::instance($USER->id);
         $contextpath = [get_string('pluginname', 'block_sharing_cart')];
+        $writer = writer::with_context($context);
 
-        $recordset = $DB->get_recordset_sql($sql, ['userid' => $USER->id]);
+        $recordset = $DB->get_recordset_sql($sql, ['userid' => $userid]);
         foreach ($recordset as $record) {
             $data = (object) [
-                'user_id' => $record->userid,
+                'user_id' => $record->user_id,
                 'file_id' => $record->file_id,
                 'parent_item_id' => $record->parent_item_id,
                 'old_instance_id' => $record->old_instance_id,
@@ -100,17 +141,69 @@ class provider implements
                 'name' => format_string($record->name),
                 'status' => $record->status,
                 'sortorder' => $record->sortorder,
-                'original_course_fullname' => format_string($record->original_course_fullname),
+                'original_course_fullname' => format_string($record->original_course_fullname ?? ''),
                 'timecreated' => transform::datetime($record->timecreated),
                 'timemodified' => transform::datetime($record->timemodified),
             ];
 
-            writer::with_context($context)->export_data(array_merge($contextpath, [
-                clean_param($record->idopensesame, PARAM_FILE),
-            ]), $data);
+            $itemid = (int)$record->id;
+            $itempath = [...$contextpath, (string)$itemid];
+            // Cart archives are opaque MBZ files and may contain data for other users. Export only the owner's row.
+            $writer->export_data($itempath, $data);
         }
 
         $recordset->close();
+
+        // Outcomes are keyed by user, not by a live cart row or destination course, so export them independently.
+        $outcomes = \block_sharing_cart\app\factory::make()->restore()->outcomes()->get_all_recent($userid);
+        foreach ($outcomes as $courseid => $courseoutcomes) {
+            foreach ($courseoutcomes as $taskid => $outcome) {
+                $outcomepath = [...$contextpath, 'restore outcomes', (string)$courseid, (string)$taskid];
+                $writer->export_data($outcomepath, (object)[
+                    'course_id' => (int)$courseid,
+                    'task_id' => (int)$outcome['id'],
+                    'succeeded' => (bool)$outcome['succeeded'],
+                    'copy_state' => (string)$outcome['copy_state'],
+                    'name' => (string)$outcome['name'],
+                    'time' => transform::datetime((int)$outcome['time']),
+                    'to_section_id' => (int)$outcome['to_section_id'],
+                    'refresh_course' => (bool)$outcome['refresh_course'],
+                ]);
+            }
+        }
+
+        // Task custom data contains a full snapshot; export only the fields needed to identify the queued restore.
+        $pendingrestores = \block_sharing_cart\app\factory::make()->restore()->handler()
+            ->get_user_pending_restore_summaries($userid);
+        foreach ($pendingrestores as $taskid => $restore) {
+            $taskpath = [...$contextpath, 'pending restores', (string)$taskid];
+            $writer->export_data($taskpath, (object)[
+                'task_id' => $restore['task_id'],
+                'destination_course_id' => $restore['destination_course_id'],
+                'item_id' => $restore['item_id'],
+                'item_name' => $restore['item_name'],
+                'item_type' => $restore['item_type'],
+                'scheduled_time' => transform::datetime($restore['scheduled_time']),
+            ]);
+        }
+        $pendingbackups = \block_sharing_cart\app\factory::make()->backup()->handler()
+            ->get_user_pending_backup_summaries($userid);
+        foreach ($pendingbackups as $taskid => $backup) {
+            $taskpath = [...$contextpath, 'pending backups', (string)$taskid];
+            $writer->export_data($taskpath, (object)[
+                'task_id' => $backup['task_id'],
+                'item_id' => $backup['item_id'],
+                'item_name' => $backup['item_name'],
+                'item_type' => $backup['item_type'],
+                'scheduled_time' => transform::datetime($backup['scheduled_time']),
+            ]);
+        }
+        if ((new \block_sharing_cart\app\restore\erasure())->is_pending($userid)) {
+            $writer->export_data([...$contextpath, 'pending erasure'], (object)[
+                'user_id' => $userid,
+                'context_id' => (int)$context->id,
+            ]);
+        }
     }
 
     /**
@@ -120,14 +213,30 @@ class provider implements
      * @return void
      */
     public static function delete_data_for_all_users_in_context(\context $context): void {
-        global $DB;
-
         // Only delete data for a user context.
         if ($context->contextlevel !== CONTEXT_USER) {
             return;
         }
 
-        $DB->delete_records('block_sharing_cart_items', ['user_id' => $context->instanceid]);
+        $erasure = new \block_sharing_cart\app\restore\erasure();
+        $userid = (int)$context->instanceid;
+        // A running retry must not finish before this immediate cleanup has stopped.
+        $cleanuplock = $erasure->acquire_cleanup_lock($userid);
+        try {
+            // Persist intent before waiting for any lock. Moodle may mark the request complete even if a provider throws.
+            $erasure->queue_retry($userid, (int)$context->id);
+            if (!$cleanuplock) {
+                return;
+            }
+            // The queued task repeats this idempotently and remains the publication barrier until it finishes.
+            try {
+                $erasure->delete($userid, (int)$context->id);
+            } catch (\Throwable $error) {
+                debugging('Sharing Cart erasure queued for retry: ' . $error->getMessage(), DEBUG_DEVELOPER);
+            }
+        } finally {
+            $cleanuplock?->release();
+        }
     }
 
     /**
@@ -137,18 +246,17 @@ class provider implements
      * @return void
      */
     public static function delete_data_for_user(approved_contextlist $contextlist): void {
-        global $DB;
-
+        $userid = (int)$contextlist->get_user()->id;
         foreach ($contextlist as $context) {
             if ($context->contextlevel !== CONTEXT_USER) {
                 continue;
             }
 
-            if ($context->instanceid !== $contextlist->get_user()->id) {
+            if ((int)$context->instanceid !== $userid) {
                 continue;
             }
 
-            $DB->delete_records('block_sharing_cart_items', ['user_id' => $context->instanceid]);
+            self::delete_data_for_all_users_in_context($context);
         }
     }
 
@@ -166,7 +274,15 @@ class provider implements
             return;
         }
 
-        if (!$DB->record_exists('block_sharing_cart_items', ['user_id' => $context->instanceid])) {
+        $restore = \block_sharing_cart\app\factory::make()->restore();
+        if (
+            !$DB->record_exists('block_sharing_cart_items', ['user_id' => $context->instanceid]) &&
+            get_file_storage()->is_area_empty($context->id, 'block_sharing_cart', 'backup') &&
+            !$restore->outcomes()->has_user_outcomes((int)$context->instanceid) &&
+            !$restore->handler()->has_user_pending_restores((int)$context->instanceid) &&
+            !\block_sharing_cart\app\factory::make()->backup()->handler()->has_user_pending_backups((int)$context->instanceid) &&
+            !(new \block_sharing_cart\app\restore\erasure())->is_pending((int)$context->instanceid)
+        ) {
             return;
         }
 
@@ -180,17 +296,15 @@ class provider implements
      * @return void
      */
     public static function delete_data_for_users(approved_userlist $userlist): void {
-        global $DB;
-
         $context = $userlist->get_context();
         if ($context->contextlevel !== CONTEXT_USER) {
             return;
         }
 
-        if (!in_array($context->instanceid, $userlist->get_userids())) {
+        if (!in_array((int)$context->instanceid, array_map('intval', $userlist->get_userids()), true)) {
             return;
         }
 
-        $DB->delete_records('block_sharing_cart_items', ['user_id' => $context->instanceid]);
+        self::delete_data_for_all_users_in_context($context);
     }
 }

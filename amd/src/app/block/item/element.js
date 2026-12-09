@@ -125,7 +125,7 @@ export default class ItemElement {
         e.stopPropagation();
         e.stopImmediatePropagation();
 
-        await this.#blockElement.setClipboard(this);
+        await this.#blockElement.setClipboard(this, e.currentTarget, e.detail === 0).catch(Notification.exception);
     }
 
     async runNow(e) {
@@ -258,9 +258,13 @@ export default class ItemElement {
             item.dataset.collapsed = item.dataset.collapsed === 'true' ? 'false' : 'true';
         }
 
-        const iconElement = item.querySelector('.info > i');
+        const info = item.querySelector(':scope > .item-body .info');
+        if (info?.hasAttribute('aria-expanded')) {
+            info.setAttribute('aria-expanded', item.dataset.collapsed === 'true' ? 'false' : 'true');
+        }
+        const iconElement = info?.querySelector('i');
         if (
-            !iconElement.classList.contains('fa-exclamation-triangle') &&
+            iconElement && !iconElement.classList.contains('fa-exclamation-triangle') &&
             !iconElement.classList.contains('fa-exclamation-circle')
         ) {
 
@@ -280,6 +284,29 @@ export default class ItemElement {
                 iconElement.classList.add(classToAdd);
             }
         }
+    }
+
+    /**
+     * Whether the item has a finished backup the user may copy into this course.
+     * @returns {boolean}
+     */
+    canCopyToCourse() {
+        return this.#element.dataset.canCopyToCourse === '1';
+    }
+
+    /**
+     * The module name of an activity item, e.g. "url" for "mod_url".
+     * @returns {string}
+     */
+    getModuleName() {
+        return this.#element.dataset.type.replace(/^mod_/, '');
+    }
+
+    /**
+     * @returns {HTMLElement|null}
+     */
+    getItemIcon() {
+        return this.#element.querySelector(':scope > .item-body .info > img, :scope > .item-body .info > i');
     }
 
     isModule() {
