@@ -115,6 +115,8 @@ GPL v3
 Change Log
 ----------
 
+* 5.3, release 1 2026.12.10
+    * Bumped version and requires to Moodle 5.3
 * 5.2, release 5 2026.12.07
     * Serialize Sharing Cart restores per destination course to avoid allocating the same section number concurrently.
     * Cancel pending backup payloads during privacy cleanup and make background lock contention non-blocking.
