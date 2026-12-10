@@ -90,6 +90,8 @@ class item implements \core\output\named_templatable, \renderable {
 
         $itemcontext->mod_icon = self::get_mod_icon($item);
         $itemcontext->can_copy_to_course = has_capability('moodle/restore:restoreactivity', $PAGE->context, $USER);
+        // Without drop zones the copy icon is kept for touch screens only, where Sortable does not use native dragging.
+        $itemcontext->copy_to_course_touch_only = get_config('block_sharing_cart', 'enable_drop_zones') === '0';
 
         $itemcontext->show_run_now = $allowtorunnow && !$isrunning && !$isfailed && $haswaited5seconds;
         $itemcontext->task_id = $itemcontext->show_run_now ? $backuptask->id : null;
@@ -119,6 +121,7 @@ class item implements \core\output\named_templatable, \renderable {
         $children = $allitemcontexts->filter(static function (object $childitem) use ($itemcontext) {
             return $childitem->parent_item_id === $itemcontext->id;
         });
+        $itemcontext->has_children = count($children) > 0;
         $children->map(function (object $child) use ($allitemcontexts) {
             $child->children = self::get_item_children($child, $allitemcontexts);
         });
@@ -169,7 +172,7 @@ class item implements \core\output\named_templatable, \renderable {
             $this->item->get_id()
         )->map(
             function (entity $item) use ($backuptasks) {
-                return $this->export_item_for_template($item, $backuptasks);
+                return self::export_item_for_template($item, $backuptasks);
             }
         );
 

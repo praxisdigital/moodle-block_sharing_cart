@@ -29,9 +29,18 @@
  * @param object $file
  */
 function block_sharing_cart_after_file_deleted(object $file): void {
-    $basefactory = \block_sharing_cart\app\factory::make();
+    if (
+        ($file->component ?? null) !== 'block_sharing_cart' ||
+        ($file->filearea ?? null) !== 'backup' ||
+        ($file->filename ?? null) === '.'
+    ) {
+        return;
+    }
 
-    if ($item = $basefactory->item()->repository()->get_by_file_id($file->id)) {
+    $basefactory = \block_sharing_cart\app\factory::make();
+    $basefactory->backup()->handler()->invalidate_cached_section_custom_names_by_hash((string)$file->contenthash);
+
+    if ($item = $basefactory->item()->repository()->get_by_file_id((int)$file->id)) {
         $basefactory->item()->repository()->delete_by_id($item->get_id());
     }
 }
@@ -71,10 +80,23 @@ function block_sharing_cart_output_fragment_item($args) {
 function block_sharing_cart_output_fragment_item_restore_form($args) {
     global $OUTPUT, $USER;
 
+    $context = $args['context'] ?? null;
+    if (!$context instanceof \context_course || !has_capability('moodle/restore:restoreactivity', $context)) {
+        return '';
+    }
     $itemid = clean_param($args['itemid'], PARAM_INT);
 
     // Id of the section. being targeted for an import.
     $clipboardtargetid = clean_param($args['clipboardtargetid'], PARAM_INT);
+    $asnewsection = (bool)clean_param($args['asnewsection'] ?? 0, PARAM_BOOL);
+    if ($clipboardtargetid > 0) {
+        $section = get_fast_modinfo($context->instanceid)->get_section_info_by_id($clipboardtargetid);
+        if (!$section || !$section->uservisible) {
+            return '';
+        }
+    } else if ($clipboardtargetid !== 0 || !$asnewsection) {
+        return '';
+    }
 
     $basefactory = \block_sharing_cart\app\factory::make();
     $item = $basefactory->item()->repository()->get_by_id($itemid);
@@ -93,7 +115,12 @@ function block_sharing_cart_output_fragment_item_restore_form($args) {
         );
     }
 
-    $template = new \block_sharing_cart\output\modal\import_item_modal_body($basefactory, $item, $clipboardtargetid);
+    $template = new \block_sharing_cart\output\modal\import_item_modal_body(
+        $basefactory,
+        $item,
+        $clipboardtargetid,
+        $asnewsection
+    );
 
     return fix_utf8($OUTPUT->render($template));
 }

@@ -5,11 +5,17 @@ import ModalEvents from 'core/modal_events';
 import {get_string as getString, get_strings as getStrings} from 'core/str';
 import Ajax from "core/ajax";
 import Notification from "core/notification";
+import * as Toast from 'core/toast';
+import RestoreSelection from './restore_selection';
 
 /**
  * @typedef BackupSettings
  * @property {boolean} users - Whether to backup user data.
  * @property {boolean} anonymize - Whether to anonymize user data.
+ */
+
+/**
+ * @typedef {import("./course/element").DropTarget} DropTarget
  */
 
 export default class BlockElement {
@@ -123,6 +129,7 @@ export default class BlockElement {
         this.setupQueue();
         this.setupItems();
         this.setupDragAndDrop();
+        this.setupDragToCourse();
         this.setupBulkDelete();
 
         return {course: this.#course, queue: this.#queue, block: this};
@@ -201,6 +208,37 @@ export default class BlockElement {
                 await this.addCourseModuleBackupToSharingCart(this.#draggedCourseModuleId);
             }
         });
+    }
+
+    /**
+     * Lets items be dragged from the sharing cart straight to a position in the course.
+     * Root items are already draggable through Sortable (which reorders them inside the cart), child items are made
+     * draggable in setupItem. The listener sits on the block so it runs after Sortable's own dragstart handler.
+     */
+    setupDragToCourse() {
+        this.#element.addEventListener('dragstart', (e) => {
+            const itemElement = e.target instanceof Element ? e.target.closest('.sharing_cart_item') : null;
+            const item = this.#items.find((i) => i.getItemElement() === itemElement);
+            if (!item || !item.canCopyToCourse()) {
+                return;
+            }
+
+            // Sortable only allows "move", which would forbid the copy drop effect over the course.
+            e.dataTransfer.effectAllowed = 'copyMove';
+
+            // Look like an activity being moved in the course, not like a sharing cart row.
+            const dragImage = this.#course.createDragImage(item);
+            if (dragImage) {
+                e.dataTransfer.setDragImage(dragImage, 0, 0);
+                setTimeout(() => dragImage.remove(), 0);
+            }
+
+            this.#course.startItemDrag(item);
+        });
+        // Capture phase: Sortable stops dragend propagation after reordering an item inside the cart.
+        this.#element.addEventListener('dragend', () => {
+            this.#course.endItemDrag();
+        }, true);
     }
 
     setupBulkDelete() {
@@ -282,6 +320,10 @@ export default class BlockElement {
     async setupItem(element) {
         const itemElement = this.#baseFactory.block().item().element(this, element);
 
+        if (itemElement.canCopyToCourse() && !element.matches('.sharing_cart_items > .sharing_cart_item')) {
+            element.setAttribute('draggable', 'true');
+        }
+
         if (itemElement.getStatus() !== '0' && this.isBulkDeleteEnabled()) {
             const checkbox = element.querySelector('input[data-action="bulk_select"][type="checkbox"]');
             checkbox?.classList?.remove('d-none');
@@ -342,11 +384,13 @@ export default class BlockElement {
 
     /**
      * @param {ItemElement} item
+     * @param {HTMLElement} source The copy button.
+     * @param {boolean} focusTarget Whether to move focus to the first destination.
      */
-    async setClipboard(item) {
+    async setClipboard(item, source, focusTarget) {
         this.#clipboardItem = item;
 
-        await this.#course.setClipboard(item);
+        await this.#course.setClipboard(item, source, focusTarget);
     }
 
     clearClipboard() {
@@ -577,29 +621,13 @@ export default class BlockElement {
 
     /**
      * @param {Number} sectionId
+     * @param {HTMLElement|null} returnElement Button that opened the modal (if any).
      */
-    async addSectionBackupToSharingCart(sectionId) {
+    async addSectionBackupToSharingCart(sectionId, returnElement = null) {
         const sectionName = this.#course.getSectionName(sectionId);
 
-        const cms = this.#course.getSectionCourseModules(sectionId);
-
-        if (cms.length === 0) {
-            const strings = await getStrings([
-                {
-                    key: 'no_course_modules_in_section',
-                    component: 'block_sharing_cart',
-                },
-                {
-                    key: 'no_course_modules_in_section_description',
-                    component: 'block_sharing_cart',
-                },
-            ]);
-
-            await Notification.alert(strings[0], strings[1]);
-
-            return;
-        }
-
+        // Whether there is anything to copy is decided server side: a section without activities may still
+        // hold populated subsections in a nesting course format.
         const saver = (settings) => {
             Ajax.call([{
                 methodname: 'block_sharing_cart_backup_section_into_sharing_cart',
@@ -621,13 +649,15 @@ export default class BlockElement {
             sectionName,
             saver
         );
+        modal.setReturnElement(returnElement);
         await modal.show();
     }
 
     /**
      * @param {Number} courseModuleId
+     * @param {HTMLElement|null} returnElement Button that opened the modal (if any).
      */
-    async addCourseModuleBackupToSharingCart(courseModuleId) {
+    async addCourseModuleBackupToSharingCart(courseModuleId, returnElement = null) {
         const courseModuleName = this.#course.getCourseModuleName(courseModuleId);
         const saver = (settings) => {
             Ajax.call([{
@@ -649,6 +679,7 @@ export default class BlockElement {
             courseModuleName,
             saver
         );
+        modal.setReturnElement(returnElement);
         await modal.show();
     }
 
@@ -727,22 +758,17 @@ export default class BlockElement {
      * @param {ItemElement} item
      * @param {Number} sectionId
      * @param {HTMLElement} modal
+     * @param {Object} options {asNewSection: Boolean, courseId: Number}
+     * @param {DropTarget|null} dropTarget Set when the item was dragged to a position in the course.
      */
-    importItem(item, sectionId, modal) {
-        this.#course.clearClipboard();
+    importItem(item, sectionId, modal, options = {}, dropTarget = null) {
+        const {courseModuleIds, sectionIds, replaceSectionDetails} = RestoreSelection.read(modal);
+        const hasNestedSections = modal.querySelector('input[type="checkbox"][data-type="section"]') !== null;
+        const emptySubsection = item.isSubsection() && item.getItemChildrenRecursively().length === 0;
 
-        const courseModuleIds = [];
-        modal.querySelectorAll('input[type="checkbox"]:checked').forEach((checkbox) => {
-            courseModuleIds.push(checkbox.dataset.id);
-        });
-
-        if (item.isSection() && courseModuleIds.length === 0) {
-            modal.querySelectorAll('.form-check-input').forEach(async(item) => {
-                item.setCustomValidity(
-                    await getString('atleast_one_course_module_must_be_included', 'block_sharing_cart')
-                );
-                item.reportValidity();
-            });
+        if ((item.isSection() || (item.isSubsection() && !emptySubsection)) && courseModuleIds.length === 0 &&
+                (!hasNestedSections || sectionIds[0] === 0)) {
+            RestoreSelection.reportEmpty(modal).catch(Notification.exception);
             return false;
         }
 
@@ -750,16 +776,25 @@ export default class BlockElement {
             courseModuleIds.push(item.getItemOldInstanceId());
         }
 
+        this.#course.clearClipboard();
+
         Ajax.call([{
             methodname: 'block_sharing_cart_restore_item_from_sharing_cart_into_section',
             args: {
                 itemid: item.getItemId(),
                 sectionid: sectionId,
                 coursemodulestoinclude: courseModuleIds,
+                moduleselectionexplicit: true,
+                sectionstoinclude: sectionIds,
+                insertasnewsection: Boolean(options.asNewSection),
+                courseid: options.courseId ?? 0,
+                replacesectiondetails: replaceSectionDetails,
+                beforecmid: dropTarget?.beforeCourseModuleId ?? 0,
+                asnewsection: dropTarget?.asNewSection ?? false,
             },
             done: async(success) => {
                 if (success) {
-                    await this.#queue.loadQueue(true);
+                    await this.#queue.restoreAccepted();
                 }
             },
             fail: (data) => {
@@ -771,12 +806,18 @@ export default class BlockElement {
 
     /**
      * @param {ItemElement} item
-     * @param {Number} sectionId
+     * @param {Number} sectionId target section, 0 = top level of the course (only with options.asNewSection)
+     * @param {Object} options {asNewSection: Boolean, courseId: Number}
      * @param {Event} e
+     * @param {DropTarget|null} dropTarget Set when the item was dragged to a position in the course.
      */
-    async confirmImportBackupFromSharingCart(item, sectionId, e) {
+    async confirmImportBackupFromSharingCart(item, sectionId, options = {}, e, dropTarget = null) {
         e.preventDefault();
         e.stopPropagation();
+
+        const returnElement = dropTarget ? null : e.currentTarget;
+        const clipboardSource = returnElement ? this.#course.getClipboardSource() : null;
+        options = options ?? {};
 
         const strings = await getStrings([
             {
@@ -784,7 +825,7 @@ export default class BlockElement {
                 component: 'block_sharing_cart',
             },
             {
-                key: 'into_section',
+                key: dropTarget?.asNewSection ? 'as_new_section_after' : 'into_section',
                 component: 'block_sharing_cart',
             },
             {
@@ -794,10 +835,20 @@ export default class BlockElement {
             {
                 key: 'cancel',
                 component: 'core',
-            }
+            },
+            {
+                key: 'as_new_section_in',
+                component: 'block_sharing_cart',
+            },
+            {
+                key: 'the_course',
+                component: 'block_sharing_cart',
+            },
         ]);
 
-        const sectionName = this.#course.getSectionName(sectionId);
+        const asNewSection = Boolean(options.asNewSection);
+        const isNewTargetSection = asNewSection || Boolean(dropTarget?.asNewSection);
+        const intoText = asNewSection && !dropTarget?.asNewSection ? strings[4] : strings[1];
         const divElement = document.getElementById('block_sharing_cart');
         const pageContextId = divElement.getAttribute('data-contextid');
 
@@ -807,14 +858,29 @@ export default class BlockElement {
             pageContextId,
             {
                 itemid: item.getItemId(),
-                clipboardtargetid: sectionId
+                clipboardtargetid: sectionId,
+                asnewsection: isNewTargetSection ? 1 : 0,
             }
         );
 
+        if (!html?.trim()) {
+            await Toast.add(getString('restore_destination_unavailable', 'block_sharing_cart'), {
+                closeButton: true,
+                autohide: false,
+                type: 'warning',
+            });
+            return;
+        }
+
+        if (returnElement && !returnElement.isConnected) {
+            return;
+        }
+
+        const sectionName = sectionId > 0 ? this.#course.getSectionName(sectionId) : strings[5];
         const modal = await ModalSaveCancel.create({
             title: strings[0] + ': ' +
                 '"' + item.getItemName().slice(0, 50).trim() + '"' +
-                ' ' + strings[1] + ': ' +
+                ' ' + intoText + ': ' +
                 '"' + sectionName.slice(0, 50).trim() + '"',
             body: html,
             buttons: {
@@ -822,9 +888,28 @@ export default class BlockElement {
                 cancel: strings[3],
             },
             removeOnClose: true,
+            returnElement,
         });
         modal.getRoot().on(ModalEvents.shown, () => this.#baseFactory.moodle().template().runTemplateJS(js));
-        modal.getRoot().on(ModalEvents.save, this.importItem.bind(this, item, sectionId, modal.getRoot()[0]));
+        RestoreSelection.bind(modal.getRoot()[0]);
+        modal.getRoot().on(
+            ModalEvents.save,
+            (event) => {
+                if (!this.importItem(item, sectionId, modal.getRoot()[0], options, dropTarget)) {
+                    event.preventDefault();
+                    return;
+                }
+                if (returnElement) {
+                    const fallback = this.#element.closest('.block_sharing_cart')?.querySelector('.card-title') ?? this.#element;
+                    if (clipboardSource?.isConnected && clipboardSource.getClientRects().length > 0) {
+                        modal.setReturnElement(clipboardSource);
+                    } else {
+                        fallback.setAttribute('tabindex', '-1');
+                        modal.setReturnElement(fallback);
+                    }
+                }
+            }
+        );
         await modal.show();
     }
 

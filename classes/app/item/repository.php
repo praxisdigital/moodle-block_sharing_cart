@@ -34,6 +34,9 @@ require_once($CFG->dirroot . '/course/format/lib.php');
  */
 class repository extends \block_sharing_cart\app\repository
 {
+    /** Maximum parent IDs per query, below the parameter limits of supported databases. */
+    private const SUBTREE_QUERY_BATCH_SIZE = 500;
+
     /**
      * get_table
      *
@@ -87,7 +90,7 @@ class repository extends \block_sharing_cart\app\repository
      */
     public function get_by_parent_item_id(?int $parentitemid): collection {
         return $this->map_records_to_collection_of_entities(
-            $this->db->get_records($this->get_table(), ['parent_item_id' => $parentitemid])
+            $this->db->get_records($this->get_table(), ['parent_item_id' => $parentitemid], 'sortorder ASC, id ASC')
         );
     }
 
@@ -116,6 +119,7 @@ class repository extends \block_sharing_cart\app\repository
         }
 
         if ($item->get_file_id() && $file = $fs->get_file_by_id($item->get_file_id())) {
+            $this->basefactory->backup()->handler()->invalidate_cached_section_custom_names($file);
             $file->delete();
         }
 
@@ -138,7 +142,7 @@ class repository extends \block_sharing_cart\app\repository
         $cminfo = \cm_info::create((object)['id' => $coursemoduleid, 'course' => $courseid], $userid);
 
         $time = time();
-        $itemid = $this->insert(
+        $itemid = $this->insert_cart_item(
             $entity = $this->basefactory->item()->entity(
                 (object)[
                     'user_id' => $userid,
@@ -175,7 +179,7 @@ class repository extends \block_sharing_cart\app\repository
         $entitytype = isset($section->itemid) ? entity::TYPE_MOD_SUBSECTION : entity::TYPE_SECTION;
 
         $time = time();
-        $itemid = $this->insert(
+        $itemid = $this->insert_cart_item(
             $entity = $this->basefactory->item()->entity(
                 (object)[
                     'user_id' => $userid,
@@ -198,20 +202,90 @@ class repository extends \block_sharing_cart\app\repository
     }
 
     /**
+     * Serialize new root items with privacy cleanup; descendants are inserted under the backup-finalization lock.
+     *
+     * @param entity $item Cart item
+     * @return int New item ID
+     */
+    private function insert_cart_item(entity $item): int {
+        if ($item->get_parent_item_id() !== null) {
+            return $this->insert($item);
+        }
+        $userid = $item->get_user_id();
+        $lock = $this->basefactory->restore()->handler()->acquire_user_queue_lock($userid);
+        if (!$lock) {
+            throw new \moodle_exception('locktimeout');
+        }
+        try {
+            if ((new \block_sharing_cart\app\restore\erasure())->is_pending($userid)) {
+                throw new \moodle_exception('privacy:erasurepending', 'block_sharing_cart');
+            }
+            return $this->insert($item);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * Insert a nested section item (a child section of a copied section, as declared by a nesting course format).
+     * The item has no file of its own; the backup file lives on the root item.
+     *
+     * @param int $oldsectionid
+     * @param string $name
+     * @param int $userid
+     * @param int $parentitemid
+     * @param int $sortorder
+     * @return entity
+     */
+    public function insert_child_section(
+        int $oldsectionid,
+        string $name,
+        int $userid,
+        int $parentitemid,
+        int $sortorder
+    ): entity {
+        $time = time();
+        $itemid = $this->insert(
+            $entity = $this->basefactory->item()->entity(
+                (object)[
+                    'user_id' => $userid,
+                    'file_id' => null,
+                    'parent_item_id' => $parentitemid,
+                    'old_instance_id' => $oldsectionid,
+                    'type' => entity::TYPE_SECTION,
+                    'name' => $name,
+                    'status' => entity::STATUS_BACKEDUP,
+                    'sortorder' => $sortorder,
+                    'version' => entity::CURRENT_BACKUP_VERSION,
+                    'timecreated' => $time,
+                    'timemodified' => $time,
+                ]
+            )
+        );
+
+        $entity->set_id($itemid);
+
+        return $entity;
+    }
+
+    /**
      * insert_activities
      *
      * @param array $activities
-     * @param entity $rootitem
+     * @param entity $parentitem item the activities are inserted under
      * @return void
      */
-    private function insert_activities(array $activities, entity $rootitem): void {
+    private function insert_activities(array $activities, entity $parentitem): void {
         // Handle a single subsection (with possible nested activities).
-        if ($rootitem->get_type() === "mod_subsection") {
+        if ($parentitem->get_type() === "mod_subsection") {
+            if (empty($activities)) {
+                return;
+            }
             foreach ($activities[array_key_first($activities)]->subsection_activities as $subsectionactivity) {
                 $this->insert_activity(
                     $subsectionactivity->moduleid,
-                    $rootitem->get_user_id(),
-                    $rootitem->get_id(),
+                    $parentitem->get_user_id(),
+                    $parentitem->get_id(),
                     entity::STATUS_BACKEDUP
                 );
             }
@@ -223,14 +297,14 @@ class repository extends \block_sharing_cart\app\repository
             if ($activity->modulename === "subsection") {
                 $subsectionentity = $this->insert_activity(
                     $activity->moduleid,
-                    $rootitem->get_user_id(),
-                    $rootitem->get_id(),
+                    $parentitem->get_user_id(),
+                    $parentitem->get_id(),
                     entity::STATUS_BACKEDUP
                 );
                 foreach ($activity->subsection_activities as $subsectionactivity) {
                     $this->insert_activity(
                         $subsectionactivity->moduleid,
-                        $rootitem->get_user_id(),
+                        $parentitem->get_user_id(),
                         $subsectionentity->get_id(),
                         entity::STATUS_BACKEDUP
                     );
@@ -241,10 +315,51 @@ class repository extends \block_sharing_cart\app\repository
 
             $this->insert_activity(
                 $activity->moduleid,
-                $rootitem->get_user_id(),
-                $rootitem->get_id(),
+                $parentitem->get_user_id(),
+                $parentitem->get_id(),
                 entity::STATUS_BACKEDUP
             );
+        }
+    }
+
+    /**
+     * Build the nested items for a copied section: its own activities under the root item, then one 'section' item
+     * per descendant section (depth-first, as stored in $sectiontree) with that section's activities beneath it.
+     *
+     * @param array $sections output of backup\handler::get_backup_item_tree()
+     * @param entity $rootitem
+     * @param array $sectiontree depth-first list of {section_id, parent_section_id, sort_order}
+     * @return void
+     */
+    private function insert_section_tree(array $sections, entity $rootitem, array $sectiontree): void {
+        $rootoldsectionid = (int)$rootitem->get_old_instance_id();
+        $rootsection = $sections[$rootoldsectionid] ?? $sections[array_key_first($sections)];
+
+        $this->insert_activities($rootsection->activities, $rootitem);
+
+        $itemsbyoldsectionid = [$rootoldsectionid => $rootitem];
+
+        foreach ($sectiontree as $node) {
+            $node = (object)$node;
+            $oldsectionid = (int)$node->section_id;
+            $section = $sections[$oldsectionid] ?? null;
+            $parentitem = $itemsbyoldsectionid[(int)$node->parent_section_id] ?? null;
+
+            // Not part of the backup (excluded) or its parent was not, so the branch is dropped.
+            if ($section === null || $parentitem === null) {
+                continue;
+            }
+
+            $sectionitem = $this->insert_child_section(
+                $oldsectionid,
+                (string)(!empty($node->name) ? $node->name : $section->title),
+                $rootitem->get_user_id(),
+                $parentitem->get_id(),
+                (int)$node->sort_order
+            );
+            $itemsbyoldsectionid[$oldsectionid] = $sectionitem;
+
+            $this->insert_activities($section->activities, $sectionitem);
         }
     }
 
@@ -253,34 +368,67 @@ class repository extends \block_sharing_cart\app\repository
      *
      * @param entity $rootitem
      * @param \stored_file $file
+     * @param array $sectiontree descendant sections captured at backup time; empty for formats that do not nest
+     * @param array $backupdata Archive metadata prepared before acquiring the finalization lock.
      * @return void
      */
-    public function update_sharing_cart_item_with_backup_file(entity $rootitem, \stored_file $file): void {
-        $this->db->delete_records($this->get_table(), ['parent_item_id' => $rootitem->get_id()]);
+    public function update_sharing_cart_item_with_backup_file(
+        entity $rootitem,
+        \stored_file $file,
+        array $sectiontree,
+        array $backupdata
+    ): void {
+        $transaction = $this->db->start_delegated_transaction();
+        try {
+            // Publish the archive and all its children together, never a usable partial tree.
+            $rootitem->set_status(entity::STATUS_AWAITING_BACKUP);
+            $this->update($rootitem);
 
-        $rootitem->set_status(entity::STATUS_BACKEDUP);
-        $rootitem->set_file_id($file->get_id());
-        $rootitem->set_timemodified(time());
+            foreach ($this->get_by_parent_item_id($rootitem->get_id()) as $childitem) {
+                $this->delete_by_id($childitem->get_id());
+            }
 
-        $courseinfo = $this->basefactory->backup()->handler()->get_backup_course_info($file);
-        $rootitem->set_original_course_fullname($courseinfo['fullname'] ?? null);
+            $rootitem->set_file_id($file->get_id());
+            $courseinfo = $backupdata['course_info'];
+            $rootitem->set_original_course_fullname($courseinfo['fullname'] ?? null);
+            $this->update($rootitem);
 
-        $this->update($rootitem);
+            $sections = $backupdata['sections'];
+            if (!isset($sections['lone_activity'])) {
+                if (empty($sections)) {
+                    throw new \Exception('Backup file was empty.');
+                }
 
-        $section = $this->basefactory->backup()->handler()->get_backup_item_tree($file);
+                if ($rootitem->is_subsection()) {
+                    $this->insert_activities($sections[array_key_first($sections)]->activities, $rootitem);
+                } else {
+                    $this->insert_section_tree($sections, $rootitem, $sectiontree);
+                }
+            }
 
-        if (isset($section['lone_activity'])) {
-            return;
+            $rootitem->set_status(entity::STATUS_BACKEDUP);
+            $rootitem->set_timemodified(time());
+            $this->update($rootitem);
+            $transaction->allow_commit();
+        } catch (\Throwable $e) {
+            $transaction->rollback($e);
         }
-        if (empty($section)) {
-            throw new \Exception("Backup file was empty.");
-        }
 
-        $this->insert_activities($section[array_key_first($section)]->activities, $rootitem);
+        if (!isset($sections['lone_activity']) && $backupdata['section_names'] !== null) {
+            try {
+                $this->basefactory->backup()->handler()->cache_section_custom_names_by_hash(
+                    $file->get_contenthash(),
+                    $backupdata['section_names']
+                );
+            } catch (\Throwable $e) {
+                // Placement hints are optional; keep the usable backup and build its item tree.
+                mtrace('Could not cache Sharing Cart section titles: ' . $e->getMessage());
+            }
+        }
     }
 
     /**
-     * get_recursively_by_parent_id
+     * Read a subtree in batches, retaining the existing siblings-first traversal order.
      *
      * @param int $itemid
      * @param ?collection $items
@@ -298,14 +446,41 @@ class repository extends \block_sharing_cart\app\repository
             $items->add($rootitem);
         }
 
-        $children = $this->get_by_parent_item_id($itemid);
-        foreach ($children as $child) {
-            $items->add($child);
+        $childrenbyparent = [];
+        $visited = [$itemid => true];
+        $pending = [$itemid];
+        while ($pending) {
+            $next = [];
+            foreach (array_chunk($pending, self::SUBTREE_QUERY_BATCH_SIZE) as $parentids) {
+                $records = $this->db->get_records_list(
+                    $this->get_table(),
+                    'parent_item_id',
+                    $parentids,
+                    'sortorder ASC, id ASC'
+                );
+                foreach ($records as $record) {
+                    $id = (int)$record->id;
+                    if (isset($visited[$id])) {
+                        continue;
+                    }
+                    $visited[$id] = true;
+                    $childrenbyparent[(int)$record->parent_item_id][] = $this->map_record_to_entity($record);
+                    $next[] = $id;
+                }
+            }
+            $pending = $next;
         }
 
-        foreach ($children as $child) {
-            $this->get_recursively_by_parent_id($child->get_id(), $items);
-        }
+        // Query breadth-first, but assemble in the same order as the former recursive implementation.
+        $appendchildren = static function (int $parentid) use (&$appendchildren, $childrenbyparent, $items): void {
+            foreach ($childrenbyparent[$parentid] ?? [] as $child) {
+                $items->add($child);
+            }
+            foreach ($childrenbyparent[$parentid] ?? [] as $child) {
+                $appendchildren($child->get_id());
+            }
+        };
+        $appendchildren($itemid);
 
         return $items;
     }

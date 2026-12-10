@@ -20,8 +20,10 @@
     Example context (json):
     {"sections":[]}
 }}
-<div class="import_form">
+<div class="import_form" data-restore-target-name="{{restore_target_name}}"
+     data-restore-source-name="{{restore_source_name}}" data-restore-replacement-name="{{restore_replacement_name}}">
     <p>{{#str}}confirm_copy_item_form_text, block_sharing_cart{{/str}}</p>
+    <p class="alert alert-danger d-none" data-region="restore-selection-error" role="alert"></p>
     {{#sections}}
         <div class="form-check">
             <label class="form-check-label">
@@ -40,6 +42,16 @@
             </div>
         </div>
     {{/sections}}
+
+    {{#can_replace_section_details}}
+        <div class="form-check mt-3">
+            <label class="form-check-label">
+                <input type="checkbox" class="form-check-input" data-action="replace_section_details" data-type="option"/>
+                {{#str}}replace_section_details, block_sharing_cart, {{target_section_name}}{{/str}}
+            </label>
+            <small class="form-text text-muted d-block">{{#str}}replace_section_details_help_text, block_sharing_cart{{/str}}</small>
+        </div>
+    {{/can_replace_section_details}}
 
     {{#user_msgs}}
         <div class="user-messages">
