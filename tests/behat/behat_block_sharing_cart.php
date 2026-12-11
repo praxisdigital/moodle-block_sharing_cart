@@ -570,8 +570,8 @@ class behat_block_sharing_cart extends behat_base
             const contentBeforeRefresh = blockContent.getBoundingClientRect();
             const originalContentWidth = blockContent.style.width;
             const originalContentHeight = blockContent.style.height;
-            blockContent.style.width = `${contentBeforeRefresh.width + 200}px`;
-            blockContent.style.height = `${contentBeforeRefresh.height + 200}px`;
+            blockContent.style.width = (contentBeforeRefresh.width + 200) + 'px';
+            blockContent.style.height = (contentBeforeRefresh.height + 200) + 'px';
             const contentAfterRefresh = blockContent.getBoundingClientRect();
             const afterQueueRefresh = target.getBoundingClientRect();
             blockContent.style.width = originalContentWidth;
