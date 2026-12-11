@@ -699,14 +699,17 @@ function xmldb_block_sharing_cart_upgrade($oldversion = 0): bool {
                     continue;
                 }
                 if (!empty($data->intentid)) {
-                    if (
-                        !$DB->record_exists('block_sharing_cart_erasure', [
-                            'id' => (int)$data->intentid,
-                            'userid' => (int)$data->userid,
-                            'contextid' => (int)$data->contextid,
-                        ])
-                    ) {
-                        throw new \coding_exception('Existing privacy erasure task has a missing or mismatched intent.');
+                    $intentid = (int)$data->intentid;
+                    if ($intentid <= 0) {
+                        throw new \coding_exception('Existing privacy erasure task has an invalid intent ID.');
+                    }
+                    $intent = $DB->get_record('block_sharing_cart_erasure', ['id' => $intentid]);
+                    if (!$intent) {
+                        // The retry may have completed and deleted its intent before this upgrade.
+                        continue;
+                    }
+                    if ((int)$intent->userid !== (int)$data->userid || (int)$intent->contextid !== (int)$data->contextid) {
+                        throw new \coding_exception('Existing privacy erasure task does not match its stored intent.');
                     }
                     continue;
                 }
@@ -771,14 +774,17 @@ function xmldb_block_sharing_cart_upgrade($oldversion = 0): bool {
                     continue;
                 }
                 if (!empty($data->intentid)) {
-                    if (
-                        !$DB->record_exists('block_sharing_cart_erasure', [
-                            'id' => (int)$data->intentid,
-                            'userid' => (int)$data->userid,
-                            'contextid' => (int)$data->contextid,
-                        ])
-                    ) {
-                        throw new \coding_exception('Existing privacy erasure task has a missing or mismatched intent.');
+                    $intentid = (int)$data->intentid;
+                    if ($intentid <= 0) {
+                        throw new \coding_exception('Existing privacy erasure task has an invalid intent ID.');
+                    }
+                    $intent = $DB->get_record('block_sharing_cart_erasure', ['id' => $intentid]);
+                    if (!$intent) {
+                        // The retry may have completed and deleted its intent before this repair upgrade.
+                        continue;
+                    }
+                    if ((int)$intent->userid !== (int)$data->userid || (int)$intent->contextid !== (int)$data->contextid) {
+                        throw new \coding_exception('Existing privacy erasure task does not match its stored intent.');
                     }
                     continue;
                 }

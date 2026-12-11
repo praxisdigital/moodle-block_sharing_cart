@@ -26,6 +26,9 @@ export default class Block extends BaseComponent {
      */
     #courseContentObserver;
 
+    /** @type {{width: string, height: string}|null} */
+    #originalBlockSize = null;
+
     /**
      * Constructor hook.
      * @param {Object} descriptor
@@ -315,10 +318,10 @@ export default class Block extends BaseComponent {
      */
     async _onDraggingSection({element}) {
         if (element.dragging) {
-            this.block.getElement().classList.add('dragging_item');
+            this._setDraggingState(true);
             this.block.setDraggedSectionId(element.id);
         } else {
-            this.block.getElement().classList.remove('dragging_item');
+            this._setDraggingState(false);
             this.block.setDraggedSectionId(null);
         }
     }
@@ -330,11 +333,39 @@ export default class Block extends BaseComponent {
      */
     async _onDraggingCourseModule({element}) {
         if (element.dragging) {
-            this.block.getElement().classList.add('dragging_item');
+            this._setDraggingState(true);
             this.block.setDraggedCourseModuleId(element.id);
         } else {
-            this.block.getElement().classList.remove('dragging_item');
+            this._setDraggingState(false);
             this.block.setDraggedCourseModuleId(null);
+        }
+    }
+
+    /**
+     * Keep queue refreshes from changing the drop target size during a course drag.
+     * @param {boolean} dragging
+     */
+    _setDraggingState(dragging) {
+        const element = this.block.getElement();
+        if (dragging) {
+            if (this.#originalBlockSize === null) {
+                const bounds = element.getBoundingClientRect();
+                this.#originalBlockSize = {
+                    width: element.style.width,
+                    height: element.style.height,
+                };
+                element.style.width = `${bounds.width}px`;
+                element.style.height = `${bounds.height}px`;
+            }
+            element.classList.add('dragging_item');
+            return;
+        }
+
+        element.classList.remove('dragging_item');
+        if (this.#originalBlockSize !== null) {
+            element.style.width = this.#originalBlockSize.width;
+            element.style.height = this.#originalBlockSize.height;
+            this.#originalBlockSize = null;
         }
     }
 }

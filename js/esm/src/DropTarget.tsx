@@ -16,7 +16,7 @@ export default function DropTarget({message}: DropTargetProps) {
 
     useEffect(() => {
         const target = targetRef.current;
-        const block = target?.closest('.block.block_sharing_cart');
+        const block = target?.closest<HTMLElement>('.block.block_sharing_cart');
         if (!target || !block) {
             return;
         }

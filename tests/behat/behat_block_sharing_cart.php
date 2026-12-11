@@ -567,10 +567,23 @@ class behat_block_sharing_cart extends behat_base
             const blockContent = target.querySelector('#block_sharing_cart .block-content');
             const active = target.getBoundingClientRect();
             const prompt = dropPrompt.getBoundingClientRect();
+            const contentBeforeRefresh = blockContent.getBoundingClientRect();
+            const originalContentWidth = blockContent.style.width;
+            const originalContentHeight = blockContent.style.height;
+            blockContent.style.width = `${contentBeforeRefresh.width + 200}px`;
+            blockContent.style.height = `${contentBeforeRefresh.height + 200}px`;
+            const contentAfterRefresh = blockContent.getBoundingClientRect();
+            const afterQueueRefresh = target.getBoundingClientRect();
+            blockContent.style.width = originalContentWidth;
+            blockContent.style.height = originalContentHeight;
             window.sharingCartDropTargetMetrics = {
                 promptVisible: window.getComputedStyle(dropPrompt).display !== 'none',
                 contentHidden: window.getComputedStyle(blockContent).visibility === 'hidden',
                 blockStable: Math.abs(before.width - active.width) < 1 && Math.abs(before.height - active.height) < 1,
+                blockStableAfterQueueRefresh: Math.abs(before.width - afterQueueRefresh.width) < 1
+                    && Math.abs(before.height - afterQueueRefresh.height) < 1,
+                queueContentExpanded: contentAfterRefresh.width > contentBeforeRefresh.width + 199
+                    && contentAfterRefresh.height > contentBeforeRefresh.height + 199,
                 promptFillsBlock: Math.abs(active.width - prompt.width) <= 4 && Math.abs(active.height - prompt.height) <= 4,
             };
 
@@ -617,6 +630,8 @@ class behat_block_sharing_cart extends behat_base
                 . 'window.sharingCartDropTargetMetrics.promptVisible && '
                 . 'window.sharingCartDropTargetMetrics.contentHidden && '
                 . 'window.sharingCartDropTargetMetrics.blockStable && '
+                . 'window.sharingCartDropTargetMetrics.blockStableAfterQueueRefresh && '
+                . 'window.sharingCartDropTargetMetrics.queueContentExpanded && '
                 . 'window.sharingCartDropTargetMetrics.promptFillsBlock;'
         );
 

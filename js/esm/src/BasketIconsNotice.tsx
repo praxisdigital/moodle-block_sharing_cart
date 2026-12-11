@@ -1,16 +1,19 @@
 import {useState} from 'react';
 import {fetchOne} from '@moodle/lms/core/ajax';
 
+type BasketIconsNoticeProps = {
+    message: string;
+    dismissLabel: string;
+    dismissError: string;
+};
+
 /**
  * Dismissible notice explaining the migrated Sharing Cart basket icon setting.
  *
- * @param {Object} props
- * @param {string} props.message
- * @param {string} props.dismissLabel
- * @param {string} props.dismissError
- * @returns {JSX.Element|null}
+ * @param props Component properties.
+ * @returns The notice, or null once it has been dismissed.
  */
-export default function BasketIconsNotice({message, dismissLabel, dismissError}) {
+export default function BasketIconsNotice({message, dismissLabel, dismissError}: BasketIconsNoticeProps) {
     const [dismissed, setDismissed] = useState(false);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState('');

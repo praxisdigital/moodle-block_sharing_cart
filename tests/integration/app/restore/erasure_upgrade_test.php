@@ -146,4 +146,37 @@ final class erasure_upgrade_test extends \advanced_testcase {
         $this->runAdhocTasks(\block_sharing_cart\task\privacy_erasure_task::class);
         self::assertFalse((new \block_sharing_cart\app\restore\erasure())->is_pending((int)$user->id));
     }
+
+    /**
+     * A stale retry whose intent was already deleted does not block the migration.
+     */
+    public function test_upgrade_ignores_stale_retry_with_missing_intent(): void {
+        global $CFG, $DB;
+
+        $this->resetAfterTest();
+        self::setAdminUser();
+        $user = self::getDataGenerator()->create_user();
+        $context = \core\context\user::instance($user->id);
+        $intentid = (int)$DB->insert_record('block_sharing_cart_erasure', (object)[
+            'userid' => (int)$user->id,
+            'contextid' => (int)$context->id,
+        ]);
+        $DB->delete_records('block_sharing_cart_erasure', ['id' => $intentid]);
+
+        $task = new \block_sharing_cart\task\privacy_erasure_task();
+        $task->set_custom_data([
+            'userid' => (int)$user->id,
+            'contextid' => (int)$context->id,
+            'intentid' => $intentid,
+        ]);
+        $taskid = (int)\core\task\manager::queue_adhoc_task($task);
+
+        set_config('version', 2026111099, 'block_sharing_cart');
+        require_once($CFG->libdir . '/upgradelib.php');
+        require_once($CFG->dirroot . '/blocks/sharing_cart/db/upgrade.php');
+
+        self::assertTrue(xmldb_block_sharing_cart_upgrade(2026111099));
+        self::assertTrue($DB->record_exists('task_adhoc', ['id' => $taskid]));
+        self::assertFalse($DB->record_exists('block_sharing_cart_erasure', ['id' => $intentid]));
+    }
 }
