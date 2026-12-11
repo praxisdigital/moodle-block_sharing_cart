@@ -711,6 +711,8 @@ function xmldb_block_sharing_cart_upgrade($oldversion = 0): bool {
                     if ((int)$intent->userid !== (int)$data->userid || (int)$intent->contextid !== (int)$data->contextid) {
                         throw new \coding_exception('Existing privacy erasure task does not match its stored intent.');
                     }
+                    // Keep the task runnable after Moodle removes its original owner account.
+                    $DB->set_field('task_adhoc', 'userid', null, ['id' => $task->id]);
                     continue;
                 }
                 $transaction = $DB->start_delegated_transaction();
@@ -720,6 +722,7 @@ function xmldb_block_sharing_cart_upgrade($oldversion = 0): bool {
                         'contextid' => (int)$data->contextid,
                     ]);
                     $DB->set_field('task_adhoc', 'customdata', json_encode($data), ['id' => $task->id]);
+                    $DB->set_field('task_adhoc', 'userid', null, ['id' => $task->id]);
                     $transaction->allow_commit();
                 } catch (\Throwable $error) {
                     $transaction->rollback($error);
@@ -786,6 +789,8 @@ function xmldb_block_sharing_cart_upgrade($oldversion = 0): bool {
                     if ((int)$intent->userid !== (int)$data->userid || (int)$intent->contextid !== (int)$data->contextid) {
                         throw new \coding_exception('Existing privacy erasure task does not match its stored intent.');
                     }
+                    // Keep the task runnable after Moodle removes its original owner account.
+                    $DB->set_field('task_adhoc', 'userid', null, ['id' => $task->id]);
                     continue;
                 }
                 $transaction = $DB->start_delegated_transaction();
@@ -795,6 +800,7 @@ function xmldb_block_sharing_cart_upgrade($oldversion = 0): bool {
                         'contextid' => (int)$data->contextid,
                     ]);
                     $DB->set_field('task_adhoc', 'customdata', json_encode($data), ['id' => $task->id]);
+                    $DB->set_field('task_adhoc', 'userid', null, ['id' => $task->id]);
                     $transaction->allow_commit();
                 } catch (\Throwable $error) {
                     $transaction->rollback($error);

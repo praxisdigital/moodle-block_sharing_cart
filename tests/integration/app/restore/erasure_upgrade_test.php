@@ -92,11 +92,12 @@ final class erasure_upgrade_test extends \advanced_testcase {
 
         try {
             self::assertFalse($dbman->table_exists($table));
-            set_config('version', 2026121000, 'block_sharing_cart');
-            self::assertTrue(xmldb_block_sharing_cart_upgrade(2026121000));
+            set_config('version', 2026121100, 'block_sharing_cart');
+            self::assertTrue(xmldb_block_sharing_cart_upgrade(2026121100));
             self::assertTrue($dbman->table_exists($table));
             $index = new \xmldb_index('userid', XMLDB_INDEX_NOTUNIQUE, ['userid']);
             self::assertTrue($dbman->index_exists($table, $index));
+            self::assertNull($DB->get_field('task_adhoc', 'userid', ['id' => $taskid]));
 
             $customdata = json_decode($DB->get_field('task_adhoc', 'customdata', ['id' => $taskid], MUST_EXIST));
             self::assertNotEmpty($customdata->intentid);
@@ -126,6 +127,7 @@ final class erasure_upgrade_test extends \advanced_testcase {
         $ids = [];
         for ($i = 0; $i < 2; $i++) {
             $task = new \block_sharing_cart\task\privacy_erasure_task();
+            $task->set_userid((int)$user->id);
             $task->set_custom_data(['userid' => (int)$user->id, 'contextid' => (int)$context->id]);
             $ids[] = (int)\core\task\manager::queue_adhoc_task($task);
         }
@@ -137,6 +139,7 @@ final class erasure_upgrade_test extends \advanced_testcase {
         $intentids = [];
         foreach ($ids as $id) {
             $data = json_decode($DB->get_field('task_adhoc', 'customdata', ['id' => $id], MUST_EXIST));
+            self::assertNull($DB->get_field('task_adhoc', 'userid', ['id' => $id]));
             self::assertTrue($DB->record_exists('block_sharing_cart_erasure', [
                 'id' => $data->intentid, 'userid' => $user->id, 'contextid' => $context->id,
             ]));
