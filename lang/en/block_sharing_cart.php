@@ -104,6 +104,8 @@ $string['privacy:metadata:pending_restores:summary'] = 'Pending Sharing Cart bac
     ' Erasure retries are also stored as tasks until cleanup succeeds.';
 $string['privacy:metadata:pending_restores:task_id'] = 'The Moodle asynchronous task ID.';
 $string['privacy:metadata:pending_restores:user_id'] = 'The ID of the user who requested the backup or restore.';
+$string['privacy:metadata:preference:block_sharing_cart_basket_notice_dismissed'] =
+    'Whether the user dismissed the notice about hidden Sharing Cart basket icons.';
 $string['privacy:metadata:restore_outcomes:copy_state'] = 'How far Moodle progressed when copying the item.';
 $string['privacy:metadata:restore_outcomes:course_id'] = 'The destination course ID.';
 $string['privacy:metadata:restore_outcomes:name'] = 'The item name shown for a failed copy.';
@@ -114,8 +116,6 @@ $string['privacy:metadata:restore_outcomes:summary'] = 'Recent copy outcomes are
 $string['privacy:metadata:restore_outcomes:task_id'] = 'The Moodle asynchronous task ID.';
 $string['privacy:metadata:restore_outcomes:time'] = 'When the copy outcome was recorded.';
 $string['privacy:metadata:restore_outcomes:to_section_id'] = 'The destination section ID.';
-$string['privacy:metadata:preference:block_sharing_cart_basket_notice_dismissed'] =
-    'Whether the user dismissed the notice about hidden Sharing Cart basket icons.';
 $string['privacy:metadata:sharing_cart_items:file_id'] = 'The file ID of the backup';
 $string['privacy:metadata:sharing_cart_items:name'] = 'The name of the item';
 $string['privacy:metadata:sharing_cart_items:old_instance_id'] = 'The old instance ID of the item';

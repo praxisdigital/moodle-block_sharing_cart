@@ -105,6 +105,8 @@ $string['privacy:metadata:pending_restores:summary'] = 'Afventende sikkerhedskop
     ' Genforsøg på sletning gemmes også som opgaver, indtil oprydningen lykkes.';
 $string['privacy:metadata:pending_restores:task_id'] = 'ID for Moodles asynkrone opgave.';
 $string['privacy:metadata:pending_restores:user_id'] = 'ID for brugeren, der anmodede om sikkerhedskopieringen eller gendannelsen.';
+$string['privacy:metadata:preference:block_sharing_cart_basket_notice_dismissed'] =
+    'Om brugeren har afvist beskeden om skjulte kurvikoner i Delingskurven.';
 $string['privacy:metadata:restore_outcomes:copy_state'] = 'Hvor langt Moodle nåede med at kopiere elementet.';
 $string['privacy:metadata:restore_outcomes:course_id'] = 'ID for destinationskurset.';
 $string['privacy:metadata:restore_outcomes:name'] = 'Elementets navn, som vises ved en mislykket kopiering.';
@@ -115,8 +117,6 @@ $string['privacy:metadata:restore_outcomes:summary'] = 'Seneste kopieringsresult
 $string['privacy:metadata:restore_outcomes:task_id'] = 'ID for Moodles asynkrone opgave.';
 $string['privacy:metadata:restore_outcomes:time'] = 'Hvornår kopieringsresultatet blev registreret.';
 $string['privacy:metadata:restore_outcomes:to_section_id'] = 'ID for destinationssektionen.';
-$string['privacy:metadata:preference:block_sharing_cart_basket_notice_dismissed'] =
-    'Om brugeren har afvist beskeden om skjulte kurvikoner i Delingskurven.';
 $string['privacy:metadata:sharing_cart_items:file_id'] = 'Fil-ID\'et for backuppen';
 $string['privacy:metadata:sharing_cart_items:name'] = 'Navnet på elementet';
 $string['privacy:metadata:sharing_cart_items:old_instance_id'] = 'Det gamle instans-ID for elementet';

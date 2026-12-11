@@ -527,7 +527,6 @@ class behat_block_sharing_cart extends behat_base
             target.dataset.courseId = '$courseid';
             document.querySelector('.course-content').prepend(target);
             JS);
-
     }
 
     /**
