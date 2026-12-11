@@ -63,6 +63,57 @@ final class erasure_upgrade_test extends \advanced_testcase {
     }
 
     /**
+     * A 5.3 release 1 database can have passed the original guard before the table migration was available.
+     */
+    public function test_release_1_upgrade_repairs_missing_erasure_table_and_pending_retry(): void {
+        global $CFG, $DB;
+
+        $this->preventResetByRollback();
+        $this->resetAfterTest();
+        self::setAdminUser();
+        require_once($CFG->libdir . '/upgradelib.php');
+        require_once($CFG->dirroot . '/blocks/sharing_cart/db/upgrade.php');
+        $xml = new \xmldb_file($CFG->dirroot . '/blocks/sharing_cart/db/install.xml');
+        self::assertTrue($xml->loadXMLStructure());
+        $table = $xml->getStructure()->getTable('block_sharing_cart_erasure');
+        self::assertNotNull($table);
+        $dbman = $DB->get_manager();
+        $dbman->drop_table($table);
+
+        $user = self::getDataGenerator()->create_user();
+        $context = \core\context\user::instance($user->id);
+        $task = new \block_sharing_cart\task\privacy_erasure_task();
+        $task->set_userid((int)$user->id);
+        $task->set_custom_data([
+            'userid' => (int)$user->id,
+            'contextid' => (int)$context->id,
+        ]);
+        $taskid = (int)\core\task\manager::queue_adhoc_task($task);
+
+        try {
+            self::assertFalse($dbman->table_exists($table));
+            set_config('version', 2026121000, 'block_sharing_cart');
+            self::assertTrue(xmldb_block_sharing_cart_upgrade(2026121000));
+            self::assertTrue($dbman->table_exists($table));
+            $index = new \xmldb_index('userid', XMLDB_INDEX_NOTUNIQUE, ['userid']);
+            self::assertTrue($dbman->index_exists($table, $index));
+
+            $customdata = json_decode($DB->get_field('task_adhoc', 'customdata', ['id' => $taskid], MUST_EXIST));
+            self::assertNotEmpty($customdata->intentid);
+            self::assertTrue($DB->record_exists('block_sharing_cart_erasure', [
+                'id' => (int)$customdata->intentid,
+                'userid' => (int)$user->id,
+                'contextid' => (int)$context->id,
+            ]));
+        } finally {
+            // Keep the isolated PHPUnit database usable even if an assertion fails midway.
+            if (!$dbman->table_exists($table)) {
+                $dbman->create_table($table);
+            }
+        }
+    }
+
+    /**
      * Previously queued retry tasks gain separate indexed intents and remain executable.
      */
     public function test_upgrade_migrates_existing_retry_tasks(): void {
