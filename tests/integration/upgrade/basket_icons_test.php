@@ -45,8 +45,8 @@ final class basket_icons_test extends \advanced_testcase {
      * Run the migration from the immediately preceding plugin version.
      */
     private function run_upgrade(): void {
-        set_config('version', 2026110602, 'block_sharing_cart');
-        \xmldb_block_sharing_cart_upgrade(2026110602);
+        set_config('version', 2026121000, 'block_sharing_cart');
+        \xmldb_block_sharing_cart_upgrade(2026121000);
     }
 
     /**

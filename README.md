@@ -121,6 +121,7 @@ Change Log
       dismissible, per-user notice with drag-and-drop guidance.
     * Updated the empty-cart and setting help text to reflect the hidden icons.
     * Repaired the privacy-erasure table during upgrades from earlier 5.3 builds.
+    * Fixed subsection basket icons after restore.
 * 5.3, release 1 2026.12.10
     * Bumped version and requires to Moodle 5.3
 * 5.2, release 5 2026.12.07
