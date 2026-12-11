@@ -65,16 +65,19 @@ Feature: As an editing teacher, copying a section with a subsection, should auto
     # Subsection should be visible.
     Then "//li[@id='section-2']//div[@data-activityname='Subsection1']" "xpath_element" should be visible
     # A subsection containing content can be copied on its own.
-    And "//li[@id='section-2']//li[contains(@class, 'modtype_subsection')]//i[contains(@class, 'add_to_sharing_cart') and not(contains(@class, 'disabled')) and ancestor::li[@data-for='cmitem'][1][contains(@class, 'modtype_subsection')]]" "xpath_element" should exist
+    And I wait until "//li[@id='section-2']//li[contains(@class, 'modtype_subsection')]//*[contains(@class, 'add_to_sharing_cart') and ancestor::li[@data-for='cmitem'][1][contains(@class, 'modtype_subsection')]]" "xpath_element" exists
+    When I click the single actionable Sharing Cart basket owned by course module "#section-2 li[data-for='cmitem'].modtype_subsection" in its title
+    And I wait until "//div[@class='modal-footer']//button[@data-action='save']" "xpath_element" exists
+    And I click on "//div[@class='modal-footer']//button[@data-action='cancel']" "xpath_element"
     # Nested activities get one basket each, even if course-format refreshes their DOM.
-    And I wait until "//li[@id='section-2']//li[contains(@class, 'modtype_choice')]//i[contains(@class, 'add_to_sharing_cart')]" "xpath_element" exists
+    And I wait until "//li[@id='section-2']//li[contains(@class, 'modtype_choice')]//*[contains(@class, 'add_to_sharing_cart')]" "xpath_element" exists
     And there are exactly 1 Sharing Cart baskets matching "#section-2 li[data-for='cmitem'].modtype_choice .add_to_sharing_cart"
     When I replace course module "#section-2 li[data-for='cmitem'].modtype_choice" without reloading
     And there are exactly 1 Sharing Cart baskets matching "#section-2 li[data-for='cmitem'].modtype_choice .add_to_sharing_cart"
     # Nested activity should be visible.
     And "//li[@id='section-2']//div[@data-activityname='Subactivity']" "xpath_element" should be visible
     # Saving a subsection uses its delegated section ID, not its course-module ID.
-    When I click on "//li[@id='section-2']//li[contains(@class, 'modtype_subsection')]//i[contains(@class, 'add_to_sharing_cart') and ancestor::li[@data-for='cmitem'][1][contains(@class, 'modtype_subsection')]]" "xpath_element"
+    When I click the single actionable Sharing Cart basket owned by course module "#section-2 li[data-for='cmitem'].modtype_subsection" in its title
     And I wait until "//div[@class='modal-footer']//button[@data-action='save']" "xpath_element" exists
     And I click on "//div[@class='modal-footer']//button[@data-action='save']" "xpath_element"
     And I run all adhoc tasks
