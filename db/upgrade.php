@@ -699,15 +699,20 @@ function xmldb_block_sharing_cart_upgrade($oldversion = 0): bool {
                     continue;
                 }
                 if (!empty($data->intentid)) {
-                    if (
-                        !$DB->record_exists('block_sharing_cart_erasure', [
-                            'id' => (int)$data->intentid,
-                            'userid' => (int)$data->userid,
-                            'contextid' => (int)$data->contextid,
-                        ])
-                    ) {
-                        throw new \coding_exception('Existing privacy erasure task has a missing or mismatched intent.');
+                    $intentid = (int)$data->intentid;
+                    if ($intentid <= 0) {
+                        throw new \coding_exception('Existing privacy erasure task has an invalid intent ID.');
                     }
+                    $intent = $DB->get_record('block_sharing_cart_erasure', ['id' => $intentid]);
+                    if (!$intent) {
+                        // The retry may have completed and deleted its intent before this upgrade.
+                        continue;
+                    }
+                    if ((int)$intent->userid !== (int)$data->userid || (int)$intent->contextid !== (int)$data->contextid) {
+                        throw new \coding_exception('Existing privacy erasure task does not match its stored intent.');
+                    }
+                    // Keep the task runnable after Moodle removes its original owner account.
+                    $DB->set_field('task_adhoc', 'userid', null, ['id' => $task->id]);
                     continue;
                 }
                 $transaction = $DB->start_delegated_transaction();
@@ -717,6 +722,7 @@ function xmldb_block_sharing_cart_upgrade($oldversion = 0): bool {
                         'contextid' => (int)$data->contextid,
                     ]);
                     $DB->set_field('task_adhoc', 'customdata', json_encode($data), ['id' => $task->id]);
+                    $DB->set_field('task_adhoc', 'userid', null, ['id' => $task->id]);
                     $transaction->allow_commit();
                 } catch (\Throwable $error) {
                     $transaction->rollback($error);
@@ -726,6 +732,85 @@ function xmldb_block_sharing_cart_upgrade($oldversion = 0): bool {
             }
         }
         upgrade_block_savepoint(true, 2026111100, 'sharing_cart');
+    }
+
+    if ($oldversion < 2026121100) {
+        // The basket icons were enabled by default before this upgrade.
+        $showbasketicons = get_config('block_sharing_cart', 'show_sharing_cart_basket');
+        if ($showbasketicons === false || (int)$showbasketicons === 1) {
+            set_config('show_sharing_cart_basket', 0, 'block_sharing_cart');
+        }
+
+        upgrade_block_savepoint(true, 2026121100, 'sharing_cart');
+    }
+
+    if ($oldversion < 2026121101) {
+        // Repair databases that were already marked as Moodle 5.3 release 1 before the 5.2 migration was merged.
+        $table = new xmldb_table('block_sharing_cart_erasure');
+        $table->add_field('id', XMLDB_TYPE_INTEGER, '10', XMLDB_UNSIGNED, XMLDB_NOTNULL, XMLDB_SEQUENCE);
+        $table->add_field('userid', XMLDB_TYPE_INTEGER, '10', XMLDB_UNSIGNED, XMLDB_NOTNULL);
+        $table->add_field('contextid', XMLDB_TYPE_INTEGER, '10', XMLDB_UNSIGNED, XMLDB_NOTNULL);
+        $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
+        $table->add_index('userid', XMLDB_INDEX_NOTUNIQUE, ['userid']);
+        if (!$dbman->table_exists($table)) {
+            $dbman->create_table($table);
+        }
+        $index = new xmldb_index('userid', XMLDB_INDEX_NOTUNIQUE, ['userid']);
+        if (!$dbman->index_exists($table, $index)) {
+            $dbman->add_index($table, $index);
+        }
+
+        // Keep retry barriers queued before the intent table was available.
+        $tasks = $DB->get_records('task_adhoc', [
+            'classname' => \core\task\manager::get_canonical_class_name(\block_sharing_cart\task\privacy_erasure_task::class),
+        ], '', 'id, customdata');
+        $lockfactory = \core\lock\lock_config::get_lock_factory('cron');
+        foreach ($tasks as $task) {
+            $lock = $lockfactory->get_lock('adhoc_' . $task->id, 0);
+            if (!$lock) {
+                throw new \moodle_exception('locktimeout');
+            }
+            try {
+                $current = $DB->get_record('task_adhoc', ['id' => $task->id], 'id, customdata');
+                $data = $current ? json_decode($current->customdata) : null;
+                if (!$data || empty($data->userid) || empty($data->contextid)) {
+                    continue;
+                }
+                if (!empty($data->intentid)) {
+                    $intentid = (int)$data->intentid;
+                    if ($intentid <= 0) {
+                        throw new \coding_exception('Existing privacy erasure task has an invalid intent ID.');
+                    }
+                    $intent = $DB->get_record('block_sharing_cart_erasure', ['id' => $intentid]);
+                    if (!$intent) {
+                        // The retry may have completed and deleted its intent before this repair upgrade.
+                        continue;
+                    }
+                    if ((int)$intent->userid !== (int)$data->userid || (int)$intent->contextid !== (int)$data->contextid) {
+                        throw new \coding_exception('Existing privacy erasure task does not match its stored intent.');
+                    }
+                    // Keep the task runnable after Moodle removes its original owner account.
+                    $DB->set_field('task_adhoc', 'userid', null, ['id' => $task->id]);
+                    continue;
+                }
+                $transaction = $DB->start_delegated_transaction();
+                try {
+                    $data->intentid = $DB->insert_record('block_sharing_cart_erasure', (object)[
+                        'userid' => (int)$data->userid,
+                        'contextid' => (int)$data->contextid,
+                    ]);
+                    $DB->set_field('task_adhoc', 'customdata', json_encode($data), ['id' => $task->id]);
+                    $DB->set_field('task_adhoc', 'userid', null, ['id' => $task->id]);
+                    $transaction->allow_commit();
+                } catch (\Throwable $error) {
+                    $transaction->rollback($error);
+                }
+            } finally {
+                $lock->release();
+            }
+        }
+
+        upgrade_block_savepoint(true, 2026121101, 'sharing_cart');
     }
 
     return true;

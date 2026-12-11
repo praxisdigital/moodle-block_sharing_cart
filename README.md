@@ -115,6 +115,12 @@ GPL v3
 Change Log
 ----------
 
+* 5.3, release 2 2026.12.11
+    * Replaced the full Sharing Cart block with a stable drop target during course-item dragging.
+    * Disabled course basket icons by default; when basket icons are disabled, users with backup permission see a
+      dismissible, per-user notice with drag-and-drop guidance.
+    * Updated the empty-cart and setting help text to reflect the hidden icons.
+    * Repaired the privacy-erasure table during upgrades from earlier 5.3 builds.
 * 5.3, release 1 2026.12.10
     * Bumped version and requires to Moodle 5.3
 * 5.2, release 5 2026.12.07
