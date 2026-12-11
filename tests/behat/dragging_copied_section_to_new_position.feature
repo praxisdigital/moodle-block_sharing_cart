@@ -16,7 +16,9 @@ Feature: Drag a copied section to a new course position
       | page     | After activity  | Target | after    | 2       |
 
   Scenario: A copied section is inserted after the section where it is dropped
-    Given I log in as "admin"
+    Given the following config values are set as admin:
+      | show_sharing_cart_basket | 1 | block_sharing_cart |
+    And I log in as "admin"
     And I am on the "Source course" "Course" page
     And I switch editing mode on
     And I click on "//a[@data-key='addblock']" "xpath_element"

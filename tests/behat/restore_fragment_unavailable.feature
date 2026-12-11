@@ -5,6 +5,8 @@ Feature: Reject an unavailable Sharing Cart restore form
   So that I do not accidentally submit an invalid copy
 
   Scenario: An unavailable restore form leaves the clipboard intact
+    Given the following config values are set as admin:
+      | show_sharing_cart_basket | 1 | block_sharing_cart |
     Given the following "courses" exist:
       | fullname     | shortname | format | numsections | initsections |
       | Test course  | TEST      | topics | 2           | 1            |
